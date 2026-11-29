@@ -1,5 +1,6 @@
 //! SpeedPull download engine.
 
+pub mod doctor;
 pub mod engine;
 pub mod error;
 pub mod naming;

@@ -49,6 +49,21 @@ impl Tuner {
         }
     }
 
+    /// Stopped growing because more connections didn't help (may re-probe later).
+    pub fn is_settled_flat(&self) -> bool {
+        self.flat_ticks.is_some()
+    }
+
+    /// The server refused connections; no more growth this download.
+    pub fn is_rejected(&self) -> bool {
+        self.rejected
+    }
+
+    /// No more connections will be added right now.
+    pub fn growth_stopped(&self) -> bool {
+        self.rejected || self.flat_ticks.is_some() || self.target >= self.max
+    }
+
     /// Feed the throughput measured over the last tick; returns the new target.
     pub fn on_tick(&mut self, bytes_per_sec: f64) -> usize {
         if std::mem::take(&mut self.warm) || self.rejected {

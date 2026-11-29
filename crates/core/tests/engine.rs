@@ -221,3 +221,21 @@ async fn partial_data_lives_in_part_file() {
     assert!(!dir.join("out.bin.part").exists());
     assert_file_ok(&dir.join("out.bin"), size);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_reports_connection_limit() {
+    use speedpull_core::doctor::Verdict;
+    let addr = spawn(Config { size: 16 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
+    let dir = tmp("doctor");
+    let (tx, mut rx) = mpsc::channel::<Progress>(256);
+    let seen = tokio::spawn(async move {
+        let mut v = Vec::new();
+        while let Some(p) = rx.recv().await {
+            v.push(p.doctor);
+        }
+        v
+    });
+    within(60, download(opts(format!("http://{addr}/file"), &dir), tx)).await.unwrap();
+    let verdicts = seen.await.unwrap();
+    assert!(verdicts.contains(&Verdict::ServerLimitsConnections), "{verdicts:?}");
+}

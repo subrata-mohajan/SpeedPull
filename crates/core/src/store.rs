@@ -40,7 +40,8 @@ impl Store {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS jobs (url TEXT, path TEXT, size INTEGER, etag TEXT, PRIMARY KEY (url, path));
              CREATE TABLE IF NOT EXISTS segments (url TEXT, path TEXT, idx INTEGER, start INTEGER, end_ INTEGER, pos INTEGER);
-             CREATE TABLE IF NOT EXISTS hosts (host TEXT PRIMARY KEY, best_conns INTEGER);",
+             CREATE TABLE IF NOT EXISTS hosts (host TEXT PRIMARY KEY, best_conns INTEGER);
+             CREATE TABLE IF NOT EXISTS net_max (network TEXT, host TEXT, bps REAL, PRIMARY KEY (network, host));",
         )?;
         Ok(Store { db: Mutex::new(db) })
     }
@@ -91,6 +92,25 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps the highest average speed seen on `network` while downloading from `host`.
+    pub fn record_net_max(&self, network: &str, host: &str, bps: f64) -> Result<(), Error> {
+        let db = self.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO net_max (network, host, bps) VALUES (?1, ?2, ?3)
+             ON CONFLICT (network, host) DO UPDATE SET bps = MAX(bps, excluded.bps)",
+            params![network, host, bps],
+        )?;
+        Ok(())
+    }
+
+    /// (host, best bytes/s) pairs measured on `network`.
+    pub fn net_max(&self, network: &str) -> Result<Vec<(String, f64)>, Error> {
+        let db = self.db.lock().unwrap();
+        let mut q = db.prepare("SELECT host, bps FROM net_max WHERE network = ?1")?;
+        let rows = q.query_map(params![network], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn best_conns(&self, host: &str) -> Result<Option<usize>, Error> {
         let db = self.db.lock().unwrap();
         Ok(db
@@ -139,6 +159,18 @@ mod tests {
         s.save(&job(), &[Segment { start: 0, end: 300, pos: 5 }]).unwrap();
         s.clear("http://x/f", &PathBuf::from("C:/d/f.bin")).unwrap();
         assert_eq!(s.load("http://x/f", &PathBuf::from("C:/d/f.bin")).unwrap(), None);
+    }
+
+    #[test]
+    fn net_max_roundtrip() {
+        let s = temp_store("netmax");
+        s.record_net_max("eth/aa", "a.com:443", 50.0).unwrap();
+        s.record_net_max("eth/aa", "a.com:443", 40.0).unwrap(); // lower: keeps 50
+        s.record_net_max("eth/aa", "b.com:443", 70.0).unwrap();
+        let mut got = s.net_max("eth/aa").unwrap();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got, vec![("a.com:443".to_string(), 50.0), ("b.com:443".to_string(), 70.0)]);
+        assert!(s.net_max("wifi/bb").unwrap().is_empty());
     }
 
     #[test]

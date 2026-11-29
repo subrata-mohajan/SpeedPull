@@ -17,6 +17,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+use crate::doctor::{diagnose, DoctorInput, Verdict};
 use crate::probe::probe;
 use crate::segments::{Segment, Segments, MIN_SPLIT};
 use crate::store::{Job, Store};
@@ -74,6 +75,8 @@ pub struct Progress {
     pub conns: usize,
     pub bps: f64,
     pub per_network: Vec<NetProgress>,
+    /// What limits this download right now (Speed Doctor).
+    pub doctor: Verdict,
 }
 
 #[derive(Debug, Clone)]
@@ -196,7 +199,7 @@ async fn single_stream(opts: &Options, net: &Net, url: &str, progress: &mpsc::Se
         if last_report.elapsed() >= opts.tick {
             let bps = done as f64 / began.elapsed().as_secs_f64();
             let per_network = vec![NetProgress { id: net.id.clone(), conns: 1, bps }];
-            let _ = progress.try_send(Progress { done, total: size, conns: 1, bps, per_network });
+            let _ = progress.try_send(Progress { done, total: size, conns: 1, bps, per_network, doctor: Verdict::FullSpeed });
             last_report = Instant::now();
         }
     };
@@ -241,6 +244,10 @@ struct SrcState {
     bytes: Arc<AtomicU64>,
     last_bytes: u64,
     bps: f64,
+    /// Best one-tick speed this download, saved as the network's max for this host.
+    best_bps: f64,
+    /// Known max of this network (only once measured on 2+ hosts).
+    known_max: Option<f64>,
 }
 
 /// The usable network with the fewest connections for its share of the total speed.
@@ -311,8 +318,13 @@ async fn segmented(
 
     let mut states: Vec<SrcState> = nets
         .iter()
-        .map(|_| SrcState { active: 0, streaming: 0, fails_before_data: 0, dropped: false, bytes: Arc::default(), last_bytes: 0, bps: 0.0 })
+        .map(|n| {
+            let maxes = store.as_ref().and_then(|s| s.net_max(&n.id).ok()).unwrap_or_default();
+            let known_max = (maxes.len() >= 2).then(|| maxes.iter().map(|(_, b)| *b).fold(0.0, f64::max));
+            SrcState { active: 0, streaming: 0, fails_before_data: 0, dropped: false, bytes: Arc::default(), last_bytes: 0, bps: 0.0, best_bps: 0.0, known_max }
+        })
         .collect();
+    let mut queue_full_since: Option<Instant> = None;
     let net_progress = |states: &[SrcState]| -> Vec<NetProgress> {
         nets.iter().zip(states).map(|(n, s)| NetProgress { id: n.id.clone(), conns: s.streaming, bps: s.bps }).collect()
     };
@@ -413,13 +425,23 @@ async fn segmented(
                 for s in states.iter_mut() {
                     let b = s.bytes.load(Ordering::Relaxed);
                     s.bps = (b - s.last_bytes) as f64 / secs;
+                    s.best_bps = s.best_bps.max(s.bps);
                     s.last_bytes = b;
                 }
                 if streaming >= tuner.target() {
                     tuner.on_tick(bps); // only judge a count once all its connections are running
                 }
+                // A full queue means the disk can't keep up with the network.
+                queue_full_since = if wtx.capacity() == 0 { queue_full_since.or(Some(Instant::now())) } else { None };
+                let doctor = diagnose(&DoctorInput {
+                    rejected: tuner.is_rejected(),
+                    writer_queue_full_secs: queue_full_since.map_or(0.0, |t| t.elapsed().as_secs_f64()),
+                    tuner_settled_flat: tuner.is_settled_flat(),
+                    growth_stopped: tuner.growth_stopped(),
+                    networks: states.iter().filter(|s| !s.dropped).map(|s| (s.bps, s.known_max)).collect(),
+                });
                 let per_network = net_progress(&states);
-                let _ = progress.try_send(Progress { done, total: Some(size), conns: streaming, bps, per_network });
+                let _ = progress.try_send(Progress { done, total: Some(size), conns: streaming, bps, per_network, doctor });
             }
             _ = save_iv.tick() => {
                 if let Err(e) = save(&store) {
@@ -441,6 +463,11 @@ async fn segmented(
             if let Some(s) = &store {
                 s.set_best_conns(&host, tuner.best())?;
                 s.clear(&job.url, &job.path)?;
+                for (n, st) in nets.iter().zip(&states) {
+                    if st.best_bps > 0.0 {
+                        s.record_net_max(&n.id, &host, st.best_bps)?;
+                    }
+                }
             }
             let secs = began.elapsed().as_secs_f64();
             let per_network = nets
