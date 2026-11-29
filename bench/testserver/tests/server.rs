@@ -71,3 +71,11 @@ async fn per_conn_cap() {
     assert_eq!(body.len(), 1 << 20);
     assert!(t.elapsed().as_secs_f64() >= 0.4, "took {:?}", t.elapsed());
 }
+
+#[tokio::test]
+async fn config_change_applies_to_next_request() {
+    let (addr, cfg) = testserver::spawn_shared(small(100)).await;
+    cfg.write().unwrap().etag = "v2".into();
+    let r = reqwest::get(format!("http://{addr}/file")).await.unwrap();
+    assert_eq!(r.headers()["etag"], "\"v2\"");
+}

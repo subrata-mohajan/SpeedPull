@@ -14,6 +14,7 @@ reqwest.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+tokio-util = "0.7.20"
 
 [dev-dependencies]
 testserver = { path = "../../bench/testserver" }

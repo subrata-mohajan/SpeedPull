@@ -1,0 +1,118 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use speedpull_core::engine::{download, Options, Progress, Report};
+use speedpull_core::Error;
+use testserver::{byte_at, spawn, spawn_shared, Config};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+const MIB: u64 = 1 << 20;
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("sp-engine-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn opts(url: String, dir: &Path) -> Options {
+    Options {
+        url,
+        path: dir.join("out.bin"),
+        max_conns: 32,
+        store: Some(dir.join("state.db")),
+        cancel: CancellationToken::new(),
+        tick: Duration::from_millis(300),
+    }
+}
+
+fn assert_file_ok(path: &Path, size: u64) {
+    let data = std::fs::read(path).unwrap();
+    assert_eq!(data.len() as u64, size, "file size");
+    let bad = data.iter().enumerate().position(|(i, b)| *b != byte_at(i as u64));
+    assert_eq!(bad, None, "first wrong byte");
+}
+
+async fn run(o: Options) -> Result<Report, Error> {
+    let (tx, mut rx) = mpsc::channel::<Progress>(64);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    download(o, tx).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_full_file_multi_conn() {
+    let addr = spawn(Config { size: 64 * MIB, per_conn_bps: Some(4 * MIB), ..Config::default() }).await;
+    let dir = tmp("multi");
+    let r = run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), 64 * MIB);
+    assert_eq!(r.bytes, 64 * MIB);
+    assert!(r.peak_conns > 4, "peak {}", r.peak_conns);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_range_server_single_stream() {
+    let addr = spawn(Config { size: 3 * MIB, ranges: false, ..Config::default() }).await;
+    let dir = tmp("norange");
+    let r = run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), 3 * MIB);
+    assert_eq!(r.peak_conns, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_size_single_stream() {
+    let addr = spawn(Config { size: 3 * MIB, ranges: false, content_length: false, ..Config::default() }).await;
+    let dir = tmp("nolen");
+    let r = run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), 3 * MIB);
+    assert_eq!(r.bytes, 3 * MIB);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_limited_server_finishes() {
+    let addr = spawn(Config { size: 16 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
+    let dir = tmp("limited");
+    let r = run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), 16 * MIB);
+    assert!(r.rejects >= 1, "rejects {}", r.rejects);
+    assert!(r.peak_conns <= 2, "peak {}", r.peak_conns);
+}
+
+/// Starts a download and cancels it once ~30% is done.
+async fn cancel_at_30(o: Options, size: u64) {
+    let cancel = o.cancel.clone();
+    let (tx, mut rx) = mpsc::channel::<Progress>(64);
+    tokio::spawn(async move {
+        while let Some(p) = rx.recv().await {
+            if p.done * 10 >= size * 3 {
+                cancel.cancel();
+            }
+        }
+    });
+    assert_eq!(download(o, tx).await.unwrap_err(), Error::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_after_cancel() {
+    let size = 32 * MIB;
+    let addr = spawn(Config { size, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
+    let dir = tmp("resume");
+    let url = format!("http://{addr}/file");
+    cancel_at_30(opts(url.clone(), &dir), size).await;
+    let r = run(opts(url, &dir)).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), size);
+    assert!(r.bytes < size * 8 / 10, "second run fetched {} of {}", r.bytes, size);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn etag_change_restarts() {
+    let size = 32 * MIB;
+    let (addr, cfg) = spawn_shared(Config { size, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
+    let dir = tmp("etag");
+    let url = format!("http://{addr}/file");
+    cancel_at_30(opts(url.clone(), &dir), size).await;
+    cfg.write().unwrap().etag = "v2".into();
+    let r = run(opts(url, &dir)).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), size);
+    assert_eq!(r.bytes, size, "must refetch everything");
+}

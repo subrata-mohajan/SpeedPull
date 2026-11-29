@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -45,7 +45,7 @@ pub fn byte_at(i: u64) -> u8 {
 
 #[derive(Clone)]
 struct AppState {
-    cfg: Arc<Config>,
+    cfg: Arc<RwLock<Config>>,
     open: Arc<AtomicUsize>,
 }
 
@@ -59,16 +59,27 @@ impl Drop for ConnGuard {
 }
 
 pub fn router(cfg: Config) -> Router {
-    let state = AppState { cfg: Arc::new(cfg), open: Arc::new(AtomicUsize::new(0)) };
+    router_shared(Arc::new(RwLock::new(cfg)))
+}
+
+fn router_shared(cfg: Arc<RwLock<Config>>) -> Router {
+    let state = AppState { cfg, open: Arc::new(AtomicUsize::new(0)) };
     Router::new().route("/file", get(serve_file)).with_state(state)
 }
 
 /// Binds 127.0.0.1 on a free port and serves in the background.
 pub async fn spawn(cfg: Config) -> SocketAddr {
+    spawn_shared(cfg).await.0
+}
+
+/// Like `spawn`, but the returned config can be changed while running; each request reads it fresh.
+pub async fn spawn_shared(cfg: Config) -> (SocketAddr, Arc<RwLock<Config>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router(cfg)).await.unwrap() });
-    addr
+    let shared = Arc::new(RwLock::new(cfg));
+    let app = router_shared(shared.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (addr, shared)
 }
 
 /// Parses `bytes=a-b` or `bytes=a-` into an inclusive range clamped to `size`.
@@ -81,7 +92,7 @@ fn parse_range(h: &HeaderMap, size: u64) -> Option<(u64, u64)> {
 }
 
 async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<Body> {
-    let cfg = &st.cfg;
+    let cfg = st.cfg.read().unwrap().clone();
     let open_now = st.open.fetch_add(1, Ordering::SeqCst) + 1;
     let guard = ConnGuard(st.open.clone());
     if cfg.max_conns.is_some_and(|m| open_now > m) {
