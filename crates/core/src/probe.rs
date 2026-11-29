@@ -41,3 +41,19 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo, Err
     })
     // body dropped here without being read
 }
+
+/// File name for a URL: Content-Disposition, then final URL, then the URL itself (Windows-safe).
+/// Falls back to the URL's name if the server can't be reached.
+pub async fn suggest_name(url: &str) -> String {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("SpeedPull/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(15))
+        .build();
+    match client {
+        Ok(c) => match probe(&c, url).await {
+            Ok(p) => crate::naming::file_name(p.content_disposition.as_deref(), &p.final_url, url),
+            Err(_) => crate::naming::file_name(None, url, url),
+        },
+        Err(_) => crate::naming::file_name(None, url, url),
+    }
+}

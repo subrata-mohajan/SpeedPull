@@ -83,16 +83,20 @@ pub fn windows_safe(name: &str) -> String {
 
 /// `dir/name` if neither it nor its `.part` exists, else "stem (n).ext".
 pub fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let taken = |p: &Path| p.exists() || crate_part(p).exists();
-    let first = dir.join(name);
-    if !taken(&first) {
-        return first;
-    }
+    free_path_with(dir, name, |_| false)
+}
+
+/// Like `free_path`, but `also_taken` can reserve names that don't exist on disk yet (queued downloads).
+pub fn free_path_with(dir: &Path, name: &str, also_taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let taken = |p: &Path| p.exists() || crate_part(p).exists() || also_taken(p);
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
-    (1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !taken(p)).expect("some name is free")
+    std::iter::once(dir.join(name))
+        .chain((1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))))
+        .find(|p| !taken(p))
+        .expect("some name is free")
 }
 
 fn crate_part(p: &Path) -> PathBuf {

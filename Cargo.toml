@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["bench/testserver", "crates/core", "crates/cli"]
+members = ["bench/testserver", "crates/core", "crates/cli", "crates/manager"]
 
 [workspace.package]
 version = "0.1.0"

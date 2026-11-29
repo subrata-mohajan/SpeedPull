@@ -37,6 +37,8 @@ impl Store {
             std::fs::create_dir_all(dir)?;
         }
         let db = Connection::open(path)?;
+        // The app's manager uses the same file; wait instead of failing when it is busy.
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS jobs (url TEXT, path TEXT, size INTEGER, etag TEXT, PRIMARY KEY (url, path));
              CREATE TABLE IF NOT EXISTS segments (url TEXT, path TEXT, idx INTEGER, start INTEGER, end_ INTEGER, pos INTEGER);
