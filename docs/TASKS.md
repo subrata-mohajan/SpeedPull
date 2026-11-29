@@ -5,7 +5,7 @@ Rough sizes assume one developer with AI help. Each phase ends with a usable bui
 ## Phase 0 — Decide (1 week)
 - [x] Name: SpeedPull (site on speedpull.vercel.app, no domain)
 - [x] License: GPL-3.0 + section 7 name terms (LICENSING.md); LICENSE + NOTICE in repo
-- [ ] Verify payout route from Bangladesh (GROWTH.md)
+- [x] Payout route: SupportKori (BD) + Open Collective (international); GitHub Sponsors not available in BD (GROWTH.md)
 - [ ] Benchmark NDM/IDM/FDM/aria2 on 5 fixed test files — this is the bar to beat
 - [x] GitHub repo: github.com/subrata-mohajan/SpeedPull (main + develop)
 
