@@ -16,13 +16,27 @@ use speedpull_core::doctor::Verdict;
 use speedpull_core::engine::{download, Options, Progress, Source};
 use speedpull_core::naming::free_path_with;
 use speedpull_core::netif::list_networks;
-use speedpull_core::probe::suggest_name;
+use speedpull_core::probe::check_link;
 use speedpull_core::Error;
 use speedpull_core::store::Store;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 pub use history::{Item, Status};
+
+/// A download handed over by the browser (or typed in the app: no headers, no hint).
+#[derive(Debug, Clone, Default)]
+pub struct AddRequest {
+    pub url: String,
+    /// Cookie, Referer, User-Agent from the browser. Kept in memory only.
+    pub headers: Vec<(String, String)>,
+    /// The browser's suggested file name.
+    pub name_hint: Option<String>,
+}
+
+/// The same link from the same page within this window is treated as one download.
+const DEDUPE: Duration = Duration::from_secs(30);
+pub const LOGIN_NEEDED: &str = "Login needed — download again from the browser";
 pub use settings::Settings;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -94,6 +108,9 @@ async fn wait_done(mut rx: watch::Receiver<bool>) {
     }
 }
 
+/// (url, referrer, when, id) of a recent browser add.
+type Recent = (String, Option<String>, std::time::Instant, i64);
+
 struct Inner {
     db_path: PathBuf,
     history: history::History,
@@ -106,6 +123,10 @@ struct Inner {
     /// Name choice + insert must be atomic, or two quick adds share one file.
     add_lock: Mutex<()>,
     closing: AtomicBool,
+    /// Browser headers per item (cookies are secrets: never written to disk).
+    headers: Mutex<HashMap<i64, Vec<(String, String)>>>,
+    /// Recent browser adds, for de-duplication.
+    recent: Mutex<Vec<Recent>>,
 }
 
 pub struct Manager {
@@ -174,19 +195,42 @@ impl Manager {
             rt: tokio::runtime::Handle::current(),
             add_lock: Mutex::new(()),
             closing: AtomicBool::new(false),
+            headers: Mutex::default(),
+            recent: Mutex::default(),
         });
         tokio::spawn(emit_snapshots(Arc::downgrade(&inner), events));
         schedule(&inner);
         Ok(Manager { inner })
     }
 
-    /// Queues a download into the settings folder under a free name; returns its id.
+    /// Queues a typed-in link (no browser headers).
     pub async fn add(&self, url: &str) -> Result<i64, Error> {
-        let name = suggest_name(url).await;
+        self.add_with(AddRequest { url: url.to_string(), ..AddRequest::default() }).await
+    }
+
+    /// Checks the link first (it must give the file, with the browser's cookies), then queues it under a
+    /// free name. The same link from the same page within 30 s returns the first id.
+    pub async fn add_with(&self, req: AddRequest) -> Result<i64, Error> {
+        let referrer = req.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")).map(|(_, v)| v.clone());
+        // Only browser hand-offs are de-duplicated (a late reply must not make two copies);
+        // adding the same link twice in the app is deliberate.
+        let from_browser = !req.headers.is_empty();
+        if from_browser {
+            if let Some(id) = self.recent_id(&req.url, &referrer) {
+                return Ok(id);
+            }
+        }
+        let (name, _) = check_link(&req.url, &req.headers, req.name_hint.as_deref()).await?;
+        let url = req.url.as_str();
         let folder = self.inner.settings.lock().unwrap().folder.clone();
         std::fs::create_dir_all(&folder)?;
         let id = {
             let _one_at_a_time = self.inner.add_lock.lock().unwrap();
+            if from_browser {
+                if let Some(id) = self.recent_id(url, &referrer) {
+                    return Ok(id); // a twin arrived while we were checking the link
+                }
+            }
             // Queued items don't exist on disk yet: reserve their names (and their .part) through the list.
             // NTFS ignores case, so compare lower-case.
             let lower = |p: &Path| p.to_string_lossy().to_lowercase();
@@ -197,10 +241,23 @@ impl Manager {
                 .flat_map(|i| [lower(&i.path), lower(&part_of(&i.path))])
                 .collect();
             let path = free_path_with(&folder, &name, |p| listed.contains(&lower(p)) || listed.contains(&lower(&part_of(p))));
-            self.inner.history.add(url, &path).map_err(|e| Error::Io(e.to_string()))?
+            let id = self.inner.history.add(url, &path).map_err(|e| Error::Io(e.to_string()))?;
+            if !req.headers.is_empty() {
+                self.inner.headers.lock().unwrap().insert(id, req.headers.clone());
+            }
+            if from_browser {
+                self.inner.recent.lock().unwrap().push((url.to_string(), referrer, std::time::Instant::now(), id));
+            }
+            id
         };
         schedule(&self.inner);
         Ok(id)
+    }
+
+    fn recent_id(&self, url: &str, referrer: &Option<String>) -> Option<i64> {
+        let mut recent = self.inner.recent.lock().unwrap();
+        recent.retain(|(_, _, t, _)| t.elapsed() < DEDUPE);
+        recent.iter().find(|(u, r, _, _)| u == url && r == referrer).map(|(_, _, _, id)| *id)
     }
 
     pub async fn pause(&self, id: i64) {
@@ -342,7 +399,7 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
         stall: Duration::from_secs(30),
         retry_base: Duration::from_millis(500),
         sources: sources_for(&it.url, &s),
-        headers: vec![],
+        headers: inner.headers.lock().unwrap().get(&it.id).cloned().unwrap_or_default(),
     };
     let (ptx, mut prx) = mpsc::channel::<Progress>(16);
     let weak = Arc::downgrade(&inner);
@@ -376,12 +433,18 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
             Some(Status::Failed("cancelled".into()))
         }
         (Err(Error::Cancelled), Intent::Shutdown) => None, // stays Running → resumes next start
+        (Err(Error::Http(401 | 403)), _) if !inner.headers.lock().unwrap().contains_key(&it.id) => {
+            Some(Status::Failed(LOGIN_NEEDED.into())) // cookies are gone after a restart
+        }
         (Err(e), _) => Some(Status::Failed(e.to_string())),
     };
-    if let Some(st) = status {
-        inner.history.set_status(it.id, &st);
+    if let Some(st) = &status {
+        inner.history.set_status(it.id, st);
     }
     inner.progress.lock().unwrap().remove(&it.id);
+    if matches!(status, Some(Status::Done)) {
+        inner.headers.lock().unwrap().remove(&it.id);
+    }
     inner.running.lock().unwrap().remove(&it.id);
     let _ = done.send(true);
     schedule(&inner); // no-op while closing

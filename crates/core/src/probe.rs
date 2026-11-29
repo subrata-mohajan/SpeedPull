@@ -58,3 +58,27 @@ pub async fn suggest_name(url: &str) -> String {
         Err(_) => crate::naming::file_name(None, url, url),
     }
 }
+
+/// Checks that the link really gives the file (with the browser's headers) and picks its name:
+/// Content-Disposition, then the browser's suggested name, then the final URL, then the URL.
+pub async fn check_link(url: &str, headers: &[(String, String)], name_hint: Option<&str>) -> Result<(String, ProbeInfo), Error> {
+    let mut map = reqwest::header::HeaderMap::new();
+    for (k, v) in headers {
+        if let (Ok(n), Ok(v)) = (reqwest::header::HeaderName::from_bytes(k.as_bytes()), reqwest::header::HeaderValue::from_str(v)) {
+            map.insert(n, v);
+        }
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("SpeedPull/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(8))
+        .http1_only()
+        .build()
+        .map_err(|e| Error::Net(e.to_string()))?;
+    let info = probe(&client, url, &map).await?;
+    let name = match (info.content_disposition.as_deref(), name_hint.map(str::trim).filter(|h| !h.is_empty())) {
+        (Some(cd), _) => crate::naming::file_name(Some(cd), &info.final_url, url),
+        (None, Some(hint)) => crate::naming::windows_safe(hint.rsplit(['/', '\\']).next().unwrap_or(hint)),
+        (None, None) => crate::naming::file_name(None, &info.final_url, url),
+    };
+    Ok((name, info))
+}
