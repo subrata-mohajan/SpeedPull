@@ -208,7 +208,7 @@ impl Manager {
     }
 
     /// Stops everything for app exit; running items stay marked Running so they resume next time.
-    pub async fn shutdown(self) {
+    pub async fn shutdown(&self) {
         let ids: Vec<i64> = self.inner.running.lock().unwrap().keys().copied().collect();
         let handles: Vec<_> = ids.into_iter().filter_map(|id| self.stop(id, Intent::Shutdown)).collect();
         for h in handles {
