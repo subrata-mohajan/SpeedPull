@@ -1,0 +1,22 @@
+# Env and secrets
+.env*
+!.env*.example
+.env.secrets.local
+
+# Rust
+target/
+
+# Node / UI
+node_modules/
+dist/
+
+# Signing keys
+*.jks
+*.keystore
+*.key
+*.pfx
+
+# OS / editor
+Thumbs.db
+.DS_Store
+.vscode/
