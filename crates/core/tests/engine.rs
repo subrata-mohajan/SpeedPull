@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use speedpull_core::engine::{download, Options, Progress, Report};
 use speedpull_core::Error;
-use testserver::{byte_at, spawn, spawn_shared, Config};
+use testserver::{byte_at, byte_at_etag, spawn, spawn_shared, Config};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -24,6 +24,8 @@ fn opts(url: String, dir: &Path) -> Options {
         store: Some(dir.join("state.db")),
         cancel: CancellationToken::new(),
         tick: Duration::from_millis(300),
+        stall: Duration::from_secs(1),
+        retry_base: Duration::from_millis(10),
     }
 }
 
@@ -113,7 +115,8 @@ async fn etag_change_restarts() {
     cancel_at_30(opts(url.clone(), &dir), size).await;
     cfg.write().unwrap().etag = "v2".into();
     let r = run(opts(url, &dir)).await.unwrap();
-    assert_file_ok(&dir.join("out.bin"), size);
+    let data = std::fs::read(dir.join("out.bin")).unwrap();
+    assert!(data.iter().enumerate().all(|(i, b)| *b == byte_at_etag(i as u64, "v2")), "must be the new version");
     assert_eq!(r.bytes, size, "must refetch everything");
 }
 
@@ -145,4 +148,75 @@ async fn sends_user_agent() {
     let dir = tmp("ua");
     run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
     assert_file_ok(&dir.join("out.bin"), 2 * MIB);
+}
+
+/// Fails the test instead of hanging forever.
+async fn within<T>(secs: u64, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(secs), f).await.expect("download hung")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recovers_from_stalled_connection() {
+    let addr = spawn(Config { size: 8 * MIB, stall_once: true, ..Config::default() }).await;
+    let dir = tmp("stall");
+    within(30, run(opts(format!("http://{addr}/file"), &dir))).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), 8 * MIB);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gives_up_when_every_range_is_rejected() {
+    let addr = spawn(Config { size: 8 * MIB, status_after_first: Some(503), ..Config::default() }).await;
+    let dir = tmp("all503");
+    let e = within(30, run(opts(format!("http://{addr}/file"), &dir))).await.unwrap_err();
+    assert_eq!(e, Error::Http(503));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gives_up_after_repeated_failures() {
+    let addr = spawn(Config { size: 8 * MIB, status_after_first: Some(500), ..Config::default() }).await;
+    let dir = tmp("all500");
+    let e = within(30, run(opts(format!("http://{addr}/file"), &dir))).await.unwrap_err();
+    assert_eq!(e, Error::Http(500));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rejects_wrong_content_range() {
+    let addr = spawn(Config { size: 8 * MIB, shift_ranges: true, ..Config::default() }).await;
+    let dir = tmp("shift");
+    let r = within(30, run(opts(format!("http://{addr}/file"), &dir))).await;
+    assert!(matches!(r, Err(Error::Net(_))), "must not report success on misplaced bytes: {r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_changed_mid_download_restarts_cleanly() {
+    let size = 32 * MIB;
+    let (addr, cfg) = spawn_shared(Config { size, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
+    let dir = tmp("midchange");
+    let (tx, mut rx) = mpsc::channel::<Progress>(64);
+    tokio::spawn(async move {
+        while let Some(p) = rx.recv().await {
+            if p.done * 10 >= size * 3 {
+                cfg.write().unwrap().etag = "v2".into();
+            }
+        }
+    });
+    within(60, download(opts(format!("http://{addr}/file"), &dir), tx)).await.unwrap();
+    let data = std::fs::read(dir.join("out.bin")).unwrap();
+    assert_eq!(data.len() as u64, size);
+    let is = |v: &str| data.iter().enumerate().all(|(i, b)| *b == byte_at_etag(i as u64, v));
+    assert!(is("v1") || is("v2"), "file mixes old and new versions");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn partial_data_lives_in_part_file() {
+    let size = 32 * MIB;
+    let addr = spawn(Config { size, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
+    let dir = tmp("part");
+    let url = format!("http://{addr}/file");
+    cancel_at_30(opts(url.clone(), &dir), size).await;
+    assert!(!dir.join("out.bin").exists(), "unfinished data must not sit under the final name");
+    assert!(dir.join("out.bin.part").exists());
+    run(opts(url, &dir)).await.unwrap();
+    assert!(!dir.join("out.bin.part").exists());
+    assert_file_ok(&dir.join("out.bin"), size);
 }

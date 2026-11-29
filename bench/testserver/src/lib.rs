@@ -1,8 +1,8 @@
 //! Local HTTP test server: serves deterministic bytes at `GET /file`, with an optional
-//! per-connection speed cap and an optional connection limit (HTTP 503 beyond it).
+//! per-connection speed cap, a connection limit (HTTP 503 beyond it), and fault modes for tests.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use axum::body::Body;
@@ -22,9 +22,16 @@ pub struct Config {
     pub max_conns: Option<usize>,
     pub ranges: bool,
     pub content_length: bool,
+    /// Also changes the content (see `byte_at_etag`), so a mixed file is detectable.
     pub etag: String,
     /// Answer 403 to requests without a User-Agent header (some real servers do).
     pub require_user_agent: bool,
+    /// The first response longer than one byte sends one chunk, then goes silent forever.
+    pub stall_once: bool,
+    /// Every request after the first (the probe) gets this status instead of data.
+    pub status_after_first: Option<u16>,
+    /// Ranges starting after byte 0 are answered one byte late (honest Content-Range, wrong start).
+    pub shift_ranges: bool,
 }
 
 impl Default for Config {
@@ -37,11 +44,20 @@ impl Default for Config {
             content_length: true,
             etag: "v1".into(),
             require_user_agent: false,
+            stall_once: false,
+            status_after_first: None,
+            shift_ranges: false,
         }
     }
 }
 
-/// The deterministic file content: byte `i` of the file.
+/// Byte `i` of the file for ETag `etag`; "v1" gives `byte_at`.
+pub fn byte_at_etag(i: u64, etag: &str) -> u8 {
+    let salt: u64 = etag.bytes().map(u64::from).sum::<u64>() + 251 * 4 - u64::from(b'v') - u64::from(b'1');
+    ((i * 31 + 7 + salt) % 251) as u8
+}
+
+/// The default file content (ETag "v1").
 pub fn byte_at(i: u64) -> u8 {
     ((i * 31 + 7) % 251) as u8
 }
@@ -50,6 +66,8 @@ pub fn byte_at(i: u64) -> u8 {
 struct AppState {
     cfg: Arc<RwLock<Config>>,
     open: Arc<AtomicUsize>,
+    requests: Arc<AtomicUsize>,
+    stalled: Arc<AtomicBool>,
 }
 
 /// Decrements the open-connection count when the response body is dropped.
@@ -66,7 +84,7 @@ pub fn router(cfg: Config) -> Router {
 }
 
 fn router_shared(cfg: Arc<RwLock<Config>>) -> Router {
-    let state = AppState { cfg, open: Arc::new(AtomicUsize::new(0)) };
+    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default() };
     Router::new().route("/file", get(serve_file)).with_state(state)
 }
 
@@ -94,44 +112,63 @@ fn parse_range(h: &HeaderMap, size: u64) -> Option<(u64, u64)> {
     (start <= end && start < size).then_some((start, end))
 }
 
+fn status(code: StatusCode, msg: &'static str) -> Response<Body> {
+    let mut r = Response::new(Body::from(msg));
+    *r.status_mut() = code;
+    r
+}
+
 async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<Body> {
     let cfg = st.cfg.read().unwrap().clone();
+    let nth = st.requests.fetch_add(1, Ordering::SeqCst);
     let open_now = st.open.fetch_add(1, Ordering::SeqCst) + 1;
     let guard = ConnGuard(st.open.clone());
     if cfg.max_conns.is_some_and(|m| open_now > m) {
-        let mut r = Response::new(Body::from("too many connections"));
-        *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-        return r; // guard drops here
+        return status(StatusCode::SERVICE_UNAVAILABLE, "too many connections"); // guard drops here
     }
-
+    if let Some(code) = cfg.status_after_first.filter(|_| nth > 0) {
+        return status(StatusCode::from_u16(code).unwrap(), "fault mode");
+    }
     if cfg.require_user_agent && !headers.contains_key(header::USER_AGENT) {
-        let mut r = Response::new(Body::from("user agent required"));
-        *r.status_mut() = StatusCode::FORBIDDEN;
-        return r;
+        return status(StatusCode::FORBIDDEN, "user agent required");
     }
 
-    let range = if cfg.ranges { parse_range(&headers, cfg.size) } else { None };
+    let etag_q = format!("\"{}\"", cfg.etag);
+    // If-Range: serve the range only if the client's validator is still current.
+    let if_range_ok = headers.get(header::IF_RANGE).is_none_or(|v| v.as_bytes() == etag_q.as_bytes());
+    let mut range = if cfg.ranges && if_range_ok { parse_range(&headers, cfg.size) } else { None };
+    if cfg.shift_ranges {
+        range = range.map(|(s, e)| if s > 0 && s < e { (s + 1, e) } else { (s, e) });
+    }
     let (start, end) = range.unwrap_or((0, cfg.size.saturating_sub(1)));
     let len = if cfg.size == 0 { 0 } else { end - start + 1 };
+    let stall = cfg.stall_once && len > 1 && !st.stalled.swap(true, Ordering::SeqCst);
 
     let bps = cfg.per_conn_bps;
+    let etag = cfg.etag.clone();
     let began = Instant::now();
-    let stream = futures_util::stream::unfold((start, guard), move |(pos, guard)| async move {
-        if pos > end || len == 0 {
-            return None;
+    let stream = futures_util::stream::unfold((start, guard), move |(pos, guard)| {
+        let etag = etag.clone();
+        async move {
+            if pos > end || len == 0 {
+                return None;
+            }
+            if stall && pos > start {
+                std::future::pending::<()>().await; // silent, connection stays open
+            }
+            let n = CHUNK.min(end + 1 - pos);
+            if let Some(bps) = bps {
+                let sent_after = pos + n - start;
+                sleep_until(began + Duration::from_secs_f64(sent_after as f64 / bps as f64)).await;
+            }
+            let data: Vec<u8> = (pos..pos + n).map(|i| byte_at_etag(i, &etag)).collect();
+            Some((Ok::<_, std::io::Error>(Bytes::from(data)), (pos + n, guard)))
         }
-        let n = CHUNK.min(end + 1 - pos);
-        if let Some(bps) = bps {
-            let sent_after = pos + n - start;
-            sleep_until(began + Duration::from_secs_f64(sent_after as f64 / bps as f64)).await;
-        }
-        let data: Vec<u8> = (pos..pos + n).map(byte_at).collect();
-        Some((Ok::<_, std::io::Error>(Bytes::from(data)), (pos + n, guard)))
     });
 
     let mut r = Response::new(Body::from_stream(stream));
     let h = r.headers_mut();
-    h.insert(header::ETAG, HeaderValue::from_str(&format!("\"{}\"", cfg.etag)).unwrap());
+    h.insert(header::ETAG, HeaderValue::from_str(&etag_q).unwrap());
     if cfg.ranges {
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     }

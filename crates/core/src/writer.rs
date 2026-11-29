@@ -14,6 +14,8 @@ use crate::Error;
 
 /// Chunks waiting to be written; bounds memory when the disk is slower than the network.
 const QUEUE: usize = 256;
+/// How often written data is flushed to disk before it counts as `Written`.
+const FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug)]
 pub struct Chunk {
@@ -23,8 +25,8 @@ pub struct Chunk {
     pub data: Bytes,
 }
 
-/// For each segment index, the end offset of its last chunk that reached the file.
-/// Resume state is saved from this, so it never claims bytes still waiting in the queue.
+/// For each segment index, the end offset of its last chunk that is on disk (written and flushed).
+/// Resume state is saved from this, so it never claims bytes still queued or only in the OS cache.
 pub type Written = Arc<Mutex<HashMap<usize, u64>>>;
 
 /// Opens `path` without truncating (so a resume keeps its bytes), preallocates `size` when known,
@@ -39,12 +41,21 @@ pub fn spawn_writer(path: &Path, size: Option<u64>) -> Result<(mpsc::Sender<Chun
     let written: Written = Arc::default();
     let w = written.clone();
     let handle = tokio::task::spawn_blocking(move || {
+        let mut pending: HashMap<usize, u64> = HashMap::new();
+        let mut last_flush = std::time::Instant::now();
+        let publish = |pending: &mut HashMap<usize, u64>| w.lock().unwrap().extend(pending.drain());
         while let Some(c) = rx.blocking_recv() {
             file.seek(SeekFrom::Start(c.offset))?;
             file.write_all(&c.data)?;
-            w.lock().unwrap().insert(c.seg, c.offset + c.data.len() as u64);
+            pending.insert(c.seg, c.offset + c.data.len() as u64);
+            if last_flush.elapsed() >= FLUSH_EVERY {
+                file.sync_data()?; // a power cut must not leave saved positions pointing at zeros
+                publish(&mut pending);
+                last_flush = std::time::Instant::now();
+            }
         }
         file.sync_all()?;
+        publish(&mut pending);
         Ok(())
     });
     Ok((tx, handle, written))

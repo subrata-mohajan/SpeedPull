@@ -10,3 +10,6 @@ clap = { version = "4.6.10", features = ["derive"] }
 speedpull-core = { path = "../core" }
 tokio.workspace = true
 tokio-util = "0.7"
+
+[dev-dependencies]
+testserver = { path = "../../bench/testserver" }

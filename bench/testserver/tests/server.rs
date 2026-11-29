@@ -79,3 +79,9 @@ async fn config_change_applies_to_next_request() {
     let r = reqwest::get(format!("http://{addr}/file")).await.unwrap();
     assert_eq!(r.headers()["etag"], "\"v2\"");
 }
+
+#[test]
+fn etag_v1_content_is_byte_at() {
+    assert!((0..10_000).all(|i| testserver::byte_at_etag(i, "v1") == byte_at(i)));
+    assert_ne!(testserver::byte_at_etag(0, "v2"), byte_at(0));
+}

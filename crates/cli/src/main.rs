@@ -63,6 +63,19 @@ fn default_name(url: &str) -> String {
     }
 }
 
+/// `path` if free, else "name (1).ext", "name (2).ext", ... — never replaces a file the user already has.
+fn free_path(path: PathBuf) -> PathBuf {
+    if !path.exists() {
+        return path;
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (1..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .expect("some name is free")
+}
+
 /// Decimal units, as speed tests and ISPs use them.
 fn human(bytes: u64) -> String {
     let b = bytes as f64;
@@ -82,7 +95,7 @@ fn state_db() -> PathBuf {
 #[tokio::main]
 async fn main() -> ExitCode {
     let Cmd::Get { url, output, max_conns } = Cli::parse().cmd;
-    let path = output.unwrap_or_else(|| PathBuf::from(default_name(&url)));
+    let path = free_path(output.unwrap_or_else(|| PathBuf::from(default_name(&url))));
     let cancel = CancellationToken::new();
     let c = cancel.clone();
     tokio::spawn(async move {
@@ -101,7 +114,11 @@ async fn main() -> ExitCode {
     });
 
     println!("Downloading {url}\n  to {}  (start {DEFAULT_START} conn, max {max_conns})", path.display());
-    let opts = Options { url, path, max_conns, store: Some(state_db()), cancel, tick: Duration::from_secs(1) };
+    let opts = Options { url, path, max_conns, store: Some(state_db()), cancel,
+        tick: Duration::from_secs(1),
+        stall: Duration::from_secs(30),
+        retry_base: Duration::from_millis(500),
+    };
     let result = download(opts, tx).await;
     let _ = printer.await;
     match result {
