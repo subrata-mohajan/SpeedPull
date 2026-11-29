@@ -342,6 +342,7 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
         stall: Duration::from_secs(30),
         retry_base: Duration::from_millis(500),
         sources: sources_for(&it.url, &s),
+        headers: vec![],
     };
     let (ptx, mut prx) = mpsc::channel::<Progress>(16);
     let weak = Arc::downgrade(&inner);

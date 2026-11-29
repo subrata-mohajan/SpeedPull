@@ -37,6 +37,18 @@ pub struct Config {
     /// After this many bytes were sent to that client IP, its streams break and its new requests get 500
     /// (a network that dies mid-download).
     pub dead_peer_after: Option<(IpAddr, u64)>,
+    /// Answer 403 unless the request's Cookie header contains this text (a login-only file).
+    pub require_cookie: Option<String>,
+    /// Answer every request with a 302 to this URL.
+    pub redirect_to: Option<String>,
+}
+
+/// Headers a request arrived with (to check what the client sent).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub cookie: Option<String>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
 }
 
 impl Default for Config {
@@ -54,6 +66,8 @@ impl Default for Config {
             shift_ranges: false,
             content_disposition: None,
             dead_peer_after: None,
+            require_cookie: None,
+            redirect_to: None,
         }
     }
 }
@@ -77,6 +91,7 @@ struct AppState {
     stalled: Arc<AtomicBool>,
     peers: Arc<Mutex<HashSet<IpAddr>>>,
     sent_to_dead: Arc<std::sync::atomic::AtomicU64>,
+    seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 /// Decrements the open-connection count when the response body is dropped.
@@ -89,11 +104,11 @@ impl Drop for ConnGuard {
 }
 
 pub fn router(cfg: Config) -> Router {
-    router_shared(Arc::new(RwLock::new(cfg)), Arc::default())
+    router_shared(Arc::new(RwLock::new(cfg)), Arc::default(), Arc::default())
 }
 
-fn router_shared(cfg: Arc<RwLock<Config>>, peers: Arc<Mutex<HashSet<IpAddr>>>) -> Router {
-    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default(), peers, sent_to_dead: Arc::default() };
+fn router_shared(cfg: Arc<RwLock<Config>>, peers: Arc<Mutex<HashSet<IpAddr>>>, seen: Arc<Mutex<Vec<Seen>>>) -> Router {
+    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default(), peers, sent_to_dead: Arc::default(), seen };
     Router::new().route("/file", get(serve_file)).with_state(state)
 }
 
@@ -109,25 +124,33 @@ pub async fn spawn(cfg: Config) -> SocketAddr {
 
 /// Like `spawn`, but the returned config can be changed while running; each request reads it fresh.
 pub async fn spawn_shared(cfg: Config) -> (SocketAddr, Arc<RwLock<Config>>) {
-    let (addr, shared, _) = spawn_full(cfg).await;
+    let (addr, shared, _, _) = spawn_full(cfg).await;
     (addr, shared)
 }
 
 /// Like `spawn`, plus the set of client IPs that connected (to check multi-network downloads).
 pub async fn spawn_recording(cfg: Config) -> (SocketAddr, Arc<Mutex<HashSet<IpAddr>>>) {
-    let (addr, _, peers) = spawn_full(cfg).await;
+    let (addr, _, peers, _) = spawn_full(cfg).await;
     (addr, peers)
 }
 
-async fn spawn_full(cfg: Config) -> (SocketAddr, Arc<RwLock<Config>>, Arc<Mutex<HashSet<IpAddr>>>) {
+/// Like `spawn`, plus the headers of every request (cookie, referer, user agent).
+pub async fn spawn_spy(cfg: Config) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
+    let (addr, _, _, seen) = spawn_full(cfg).await;
+    (addr, seen)
+}
+
+#[allow(clippy::type_complexity)]
+async fn spawn_full(cfg: Config) -> (SocketAddr, Arc<RwLock<Config>>, Arc<Mutex<HashSet<IpAddr>>>, Arc<Mutex<Vec<Seen>>>) {
     // 0.0.0.0 so clients bound to 127.0.0.2 etc. can reach it; tests still use 127.0.0.1 in the URL.
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let shared = Arc::new(RwLock::new(cfg));
     let peers: Arc<Mutex<HashSet<IpAddr>>> = Arc::default();
-    let app = router_shared(shared.clone(), peers.clone());
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let app = router_shared(shared.clone(), peers.clone(), seen.clone());
     tokio::spawn(serve(listener, app));
-    (SocketAddr::from(([127, 0, 0, 1], port)), shared, peers)
+    (SocketAddr::from(([127, 0, 0, 1], port)), shared, peers, seen)
 }
 
 /// Parses `bytes=a-b` or `bytes=a-` into an inclusive range clamped to `size`.
@@ -156,6 +179,18 @@ async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<S
     }
     if let Some(code) = cfg.status_after_first.filter(|_| nth > 0) {
         return status(StatusCode::from_u16(code).unwrap(), "fault mode");
+    }
+    let text = |n: header::HeaderName| headers.get(n).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    st.seen.lock().unwrap().push(Seen { cookie: text(header::COOKIE), referer: text(header::REFERER), user_agent: text(header::USER_AGENT) });
+    if let Some(to) = &cfg.redirect_to {
+        let mut r = status(StatusCode::FOUND, "moved");
+        r.headers_mut().insert(header::LOCATION, HeaderValue::from_str(to).unwrap());
+        return r;
+    }
+    if let Some(need) = &cfg.require_cookie {
+        if !text(header::COOKIE).is_some_and(|c| c.contains(need.as_str())) {
+            return status(StatusCode::FORBIDDEN, "login required");
+        }
     }
     let dead = cfg.dead_peer_after.filter(|(ip, _)| *ip == peer.ip());
     if let Some((_, limit)) = dead {

@@ -16,8 +16,8 @@ pub struct ProbeInfo {
 }
 
 /// Sends `GET` with `Range: bytes=0-0` and reads only the headers.
-pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo, Error> {
-    let r = client.get(url).header(RANGE, "bytes=0-0").send().await?;
+pub async fn probe(client: &reqwest::Client, url: &str, headers: &reqwest::header::HeaderMap) -> Result<ProbeInfo, Error> {
+    let r = client.get(url).headers(headers.clone()).header(RANGE, "bytes=0-0").send().await?;
     let status = r.status();
     if !status.is_success() {
         return Err(Error::Http(status.as_u16()));
@@ -51,7 +51,7 @@ pub async fn suggest_name(url: &str) -> String {
         .timeout(std::time::Duration::from_secs(15))
         .build();
     match client {
-        Ok(c) => match probe(&c, url).await {
+        Ok(c) => match probe(&c, url, &reqwest::header::HeaderMap::new()).await {
             Ok(p) => crate::naming::file_name(p.content_disposition.as_deref(), &p.final_url, url),
             Err(_) => crate::naming::file_name(None, url, url),
         },

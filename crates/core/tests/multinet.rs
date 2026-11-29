@@ -31,6 +31,7 @@ fn opts(url: String, dir: &Path, sources: Vec<Source>) -> Options {
         stall: Duration::from_secs(2),
         retry_base: Duration::from_millis(10),
         sources,
+        headers: vec![],
     }
 }
 
