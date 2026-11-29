@@ -1,0 +1,15 @@
+[package]
+name = "testserver"
+description = "Local HTTP test server for SpeedPull: deterministic bytes, per-connection speed cap, connection limit (503)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = "0.8"
+tokio.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
