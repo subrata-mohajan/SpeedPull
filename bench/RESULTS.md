@@ -33,3 +33,32 @@ Note: FDM had "Snail mode" (its own speed limiter) switched ON on this PC; it wa
 - NDM: URL handed over through its extension's local WebSocket (`ndm_send.py`); progress read from its window via UI Automation (`ndm_probe.ps1`).
 - FDM: driven by screenshots + mouse clicks; speed read from its window.
 - IDM not tested (paid, not installed).
+
+## Run 2 — 2026-11-29 evening, SpeedPull Phase 1 (CLI, release build)
+
+### Local lab (`testserver --size 1G --per-conn 5M`, same PC, no network noise)
+
+| Tool | 1 GB time | Avg speed | Note |
+| --- | --- | --- | --- |
+| aria2c -x16 | 13.1 s | ~82 MB/s | fixed 16 connections |
+| SpeedPull, first contact with host | 13.4–14.5 s | 74–80 MB/s | ramps 4 → 6 → 9 → 14 → 21 → 32 |
+| SpeedPull, host remembered | **7.4 s** | **146 MB/s** | starts at the remembered 32 connections |
+
+Connection-limited server (`--max-conns 2`): SpeedPull finished 256 MB at 9.5 MB/s (the 2-connection maximum), 2 rejects, peak 2. aria2 also finished on this local server (it retries 503s); on real Vultr earlier it did not.
+
+### Real server, same evening (conditions worse than morning)
+
+| Tool | ThinkBroadband UK, 20–25 s |
+| --- | --- |
+| curl (1 conn) | 9.4 MB/s |
+| aria2c -x16 | 24.1 MB/s |
+| SpeedPull | 18–26 MB/s steady at 14–21 conn (14 MB/s average incl. ramp-up) |
+
+Result: on par with aria2 on a real server, not yet better. A fair verdict needs alternating runs in the same minutes (Phase 3 benchmark page).
+
+### Bugs found by this run and fixed
+
+1. Tuner settled too early on one noisy sample (stalled start + server catch-up burst) — now ignores the first sample after each change and re-probes 20 s after a "flat" decision.
+2. Host memory keyed by host only — a 2-connection server on one port capped another port. Now `host:port`.
+3. No User-Agent header — ThinkBroadband answered HTTP 403. Now sends `SpeedPull/<version>`.
+4. CLI crashed when its output pipe closed. Now ignores it.

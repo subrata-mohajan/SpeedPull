@@ -10,14 +10,14 @@ Rough sizes assume one developer with AI help. Each phase ends with a usable bui
 - [x] GitHub repo: github.com/subrata-mohajan/SpeedPull (main + develop), **private** until the go-public gate below passes
 
 ## Phase 1 — Core engine + CLI (3–4 weeks)
-- [ ] Rust workspace, `crates/core`, `crates/cli`
-- [ ] Probe (range support, size, ETag), segmented download, single writer, preallocation
-- [ ] Resume state in SQLite
-- [ ] Dynamic segment splitting
-- [ ] Adaptive connection tuner + per-host memory
-- [ ] Local test server with configurable per-connection cap / 429 behaviour (`bench/`)
-- [ ] Tests: resume, hash match, rate-limited server
-- **Exit:** CLI beats or ties aria2 on the benchmark
+- [x] Rust workspace, `crates/core`, `crates/cli`
+- [x] Probe (range support, size, ETag), segmented download, single writer, preallocation
+- [x] Resume state in SQLite
+- [x] Dynamic segment splitting
+- [x] Adaptive connection tuner + per-host memory
+- [x] Local test server with configurable per-connection cap / 429 behaviour (`bench/`)
+- [x] Tests: resume, hash match, rate-limited server
+- **Exit:** CLI beats or ties aria2 on the benchmark — local lab: tie on first contact, 1.8x faster with host memory; real server: on par (bench/RESULTS.md Run 2)
 
 ## Phase 2 — Desktop app + extension (3–4 weeks)
 - [ ] Tauri 2 app, queue UI, progress, settings, tray

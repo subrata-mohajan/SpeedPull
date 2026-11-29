@@ -23,6 +23,8 @@ pub struct Config {
     pub ranges: bool,
     pub content_length: bool,
     pub etag: String,
+    /// Answer 403 to requests without a User-Agent header (some real servers do).
+    pub require_user_agent: bool,
 }
 
 impl Default for Config {
@@ -34,6 +36,7 @@ impl Default for Config {
             ranges: true,
             content_length: true,
             etag: "v1".into(),
+            require_user_agent: false,
         }
     }
 }
@@ -99,6 +102,12 @@ async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<
         let mut r = Response::new(Body::from("too many connections"));
         *r.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
         return r; // guard drops here
+    }
+
+    if cfg.require_user_agent && !headers.contains_key(header::USER_AGENT) {
+        let mut r = Response::new(Body::from("user agent required"));
+        *r.status_mut() = StatusCode::FORBIDDEN;
+        return r;
     }
 
     let range = if cfg.ranges { parse_range(&headers, cfg.size) } else { None };

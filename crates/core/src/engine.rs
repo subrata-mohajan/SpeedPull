@@ -31,7 +31,7 @@ pub struct Options {
     /// SQLite file for resume state and per-host memory; `None` disables both.
     pub store: Option<PathBuf>,
     pub cancel: CancellationToken,
-    /// How often the tuner measures throughput (2 s in production).
+    /// Measuring window. The tuner skips one window after each change, so 1 s gives a decision every ~2 s.
     pub tick: Duration,
 }
 
@@ -53,7 +53,11 @@ pub struct Report {
 }
 
 pub async fn download(opts: Options, progress: mpsc::Sender<Progress>) -> Result<Report, Error> {
-    let client = reqwest::Client::new();
+    // Some servers (e.g. ThinkBroadband) answer 403 when there is no User-Agent.
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("SpeedPull/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| Error::Net(e.to_string()))?;
     let info = probe(&client, &opts.url).await?;
     match info.size {
         Some(size) if info.ranges && size > 0 => {
@@ -117,7 +121,7 @@ async fn segmented(
     progress: mpsc::Sender<Progress>,
 ) -> Result<Report, Error> {
     let began = Instant::now();
-    let host = reqwest::Url::parse(&opts.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+    let host = host_key(&opts.url);
     let store = opts.store.as_deref().map(Store::open).transpose()?;
     let job = Job { url: opts.url.clone(), path: opts.path.clone(), size, etag };
 
@@ -160,6 +164,7 @@ async fn segmented(
     let mut workers = JoinSet::new();
     let (mut active, mut streaming, mut peak, mut rejects, mut failures) = (0usize, 0usize, 0usize, 0u32, 0u32);
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + opts.tick, opts.tick);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay); // no catch-up bursts of tiny windows
     let mut save_iv = tokio::time::interval_at(tokio::time::Instant::now() + SAVE_EVERY, SAVE_EVERY);
     let (mut last_done, mut last_t) = (resumed, Instant::now());
 
@@ -236,6 +241,14 @@ async fn segmented(
             Err(e)
         }
     }
+}
+
+/// "host:port" — servers on one machine can have very different limits per port.
+fn host_key(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
+        .unwrap_or_default()
 }
 
 /// Segments with `pos` set to what actually reached the file.

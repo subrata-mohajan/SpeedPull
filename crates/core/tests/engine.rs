@@ -116,3 +116,33 @@ async fn etag_change_restarts() {
     assert_file_ok(&dir.join("out.bin"), size);
     assert_eq!(r.bytes, size, "must refetch everything");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ramps_close_to_max_on_open_server() {
+    let addr = spawn(Config { size: 128 * MIB, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
+    let dir = tmp("ramp");
+    let mut o = opts(format!("http://{addr}/file"), &dir);
+    o.max_conns = 16;
+    let r = run(o).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), 128 * MIB);
+    assert!(r.peak_conns >= 14, "peak {} (4 -> 6 -> 9 -> 14 -> 16 expected)", r.peak_conns);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_memory_is_per_port() {
+    let limited = spawn(Config { size: 8 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
+    let dir = tmp("hostport");
+    run(opts(format!("http://{limited}/file"), &dir)).await.unwrap();
+    let store = speedpull_core::store::Store::open(&dir.join("state.db")).unwrap();
+    assert_eq!(store.best_conns(&limited.to_string()).unwrap(), Some(2), "key is host:port");
+    assert_eq!(store.best_conns("127.0.0.1").unwrap(), None, "bare host must not be used");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_user_agent() {
+    // ThinkBroadband answers 403 to requests without a User-Agent (bench run 2026-11-29).
+    let addr = spawn(Config { size: 2 * MIB, require_user_agent: true, ..Config::default() }).await;
+    let dir = tmp("ua");
+    run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
+    assert_file_ok(&dir.join("out.bin"), 2 * MIB);
+}
