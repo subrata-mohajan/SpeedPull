@@ -6,8 +6,8 @@ Rough sizes assume one developer with AI help. Each phase ends with a usable bui
 - [x] Name: SpeedPull (site on speedpull.vercel.app, no domain)
 - [x] License: GPL-3.0 + section 7 name terms (LICENSING.md); LICENSE + NOTICE in repo
 - [x] Payout route: SupportKori (BD) + Open Collective (international); GitHub Sponsors not available in BD (GROWTH.md)
-- [ ] Benchmark NDM/IDM/FDM/aria2 on 5 fixed test files — this is the bar to beat
-- [x] GitHub repo: github.com/subrata-mohajan/SpeedPull (main + develop)
+- [~] Benchmark run 1 done for curl + aria2 (bench/RESULTS.md); NDM still to measure; IDM/FDM not installed
+- [x] GitHub repo: github.com/subrata-mohajan/SpeedPull (main + develop), **private** until the go-public gate below passes
 
 ## Phase 1 — Core engine + CLI (3–4 weeks)
 - [ ] Rust workspace, `crates/core`, `crates/cli`
@@ -38,3 +38,11 @@ Rough sizes assume one developer with AI help. Each phase ends with a usable bui
 - [ ] HTTP/3
 - [ ] Own-account plugins via official APIs (download + parallel chunked upload)
 - [ ] BitTorrent/magnet
+
+## Go-public gate (repo stays PRIVATE until every box is checked — then remind the owner)
+- [ ] v1.0 features done and working daily on the owner's PC (Phase 1-3 exit criteria met)
+- [ ] Beats or ties NDM and aria2 on the benchmark, results published in the README
+- [ ] Signed installer + winget manifest ready
+- [ ] README with GIF, benchmark chart, FUNDING.yml (SupportKori + Open Collective)
+- [ ] Secret scan of full history clean (`gitleaks git`)
+- [ ] Owner says "public koro" — only then switch visibility and launch (GROWTH.md)
