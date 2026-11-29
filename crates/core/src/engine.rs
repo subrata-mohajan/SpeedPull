@@ -88,6 +88,8 @@ pub struct Report {
     pub rejects: u32,
     /// Average speed per network over the run.
     pub per_network: Vec<NetProgress>,
+    /// Where the file ended up.
+    pub path: PathBuf,
 }
 
 /// A source with its HTTP client.
@@ -123,7 +125,11 @@ pub async fn download(opts: Options, progress: mpsc::Sender<Progress>) -> Result
     let mut probed = Err(Error::Net("no network".into()));
     let mut first = 0;
     for (i, n) in nets.iter().enumerate() {
-        probed = probe(&n.client, &opts.url).await;
+        // Bounded and cancellable: a server that accepts TCP but never answers must not hang pause/quit.
+        probed = tokio::select! {
+            r = timeout(opts.stall, probe(&n.client, &opts.url)) => r.unwrap_or_else(|_| Err(Error::Net("no response".into()))),
+            _ = opts.cancel.cancelled() => return Err(Error::Cancelled),
+        };
         if !matches!(probed, Err(Error::Net(_))) {
             first = i;
             break;
@@ -156,11 +162,18 @@ fn remove_if_exists(p: &Path) -> Result<(), Error> {
     }
 }
 
-/// Moves the finished `.part` file to its final name, replacing whatever the caller chose to replace.
-fn promote(path: &Path) -> Result<(), Error> {
-    remove_if_exists(path)?;
-    std::fs::rename(part_path(path), path)?;
-    Ok(())
+/// Moves the finished `.part` to its final name. If a file appeared there meanwhile (the user saved one),
+/// it is kept and ours becomes "name (1).ext". Returns where the file ended up.
+fn promote(path: &Path) -> Result<PathBuf, Error> {
+    let target = if path.exists() {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        crate::naming::free_path(dir, &name)
+    } else {
+        path.to_path_buf()
+    };
+    std::fs::rename(part_path(path), &target)?;
+    Ok(target)
 }
 
 fn backoff(base: Duration, attempt: u32) -> Duration {
@@ -209,10 +222,10 @@ async fn single_stream(opts: &Options, net: &Net, url: &str, progress: &mpsc::Se
     if size.is_some_and(|s| s != done) {
         return Err(Error::Net(format!("got {done} of {} bytes", size.unwrap_or(0))));
     }
-    promote(&opts.path)?;
+    let path = promote(&opts.path)?;
     let secs = began.elapsed().as_secs_f64();
     let per_network = vec![NetProgress { id: net.id.clone(), conns: 1, bps: done as f64 / secs.max(0.001) }];
-    Ok(Report { bytes: done, secs, peak_conns: 1, rejects: 0, per_network })
+    Ok(Report { bytes: done, secs, peak_conns: 1, rejects: 0, per_network, path })
 }
 
 enum Seg {
@@ -459,7 +472,7 @@ async fn segmented(
 
     match stop {
         Stop::Complete => {
-            promote(&opts.path)?;
+            let path = promote(&opts.path)?;
             if let Some(s) = &store {
                 s.set_best_conns(&host, tuner.best())?;
                 s.clear(&job.url, &job.path)?;
@@ -475,7 +488,7 @@ async fn segmented(
                 .zip(&states)
                 .map(|(n, s)| NetProgress { id: n.id.clone(), conns: 0, bps: s.bytes.load(Ordering::Relaxed) as f64 / secs.max(0.001) })
                 .collect();
-            Ok(Seg::Finished(Report { bytes: size - resumed, secs, peak_conns: peak, rejects, per_network }))
+            Ok(Seg::Finished(Report { bytes: size - resumed, secs, peak_conns: peak, rejects, per_network, path }))
         }
         Stop::Fail(e) => {
             save(&store)?;

@@ -162,3 +162,130 @@ fn settings_roundtrip_and_defaults() {
     s.save(&p).unwrap();
     assert_eq!(Settings::load(&p), s);
 }
+
+#[test]
+fn set_settings_from_plain_thread_starts_waiting() {
+    // Tauri runs non-async commands on the main thread, outside any tokio runtime.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir = tmp("plainthread");
+    let (m, id) = rt.block_on(async {
+        let addr = spawn(Config { size: MIB, per_conn_bps: Some(MIB), ..Config::default() }).await;
+        let m = open(&dir, settings(&dir, 1, 1)).await;
+        let url = format!("http://{addr}/file");
+        m.add(&url).await.unwrap();
+        let id = m.add(&url).await.unwrap(); // waits: parallel 1
+        (m, id)
+    });
+    let m = std::sync::Arc::new(m);
+    let m2 = m.clone();
+    let s = settings(&dir, 3, 1);
+    std::thread::spawn(move || m2.set_settings(s)).join().expect("set_settings must not panic off-runtime");
+    rt.block_on(wait_for(&m, id, Status::Done, 20));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_then_quit_stays_paused() {
+    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), ..Config::default() }).await;
+    let dir = tmp("pausequit");
+    let m = open(&dir, settings(&dir, 3, 2)).await;
+    let id = m.add(&format!("http://{addr}/file")).await.unwrap();
+    wait_for(&m, id, Status::Running, 5).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    m.pause(id).await;
+    m.shutdown().await; // right after pause, before it settled
+    assert_eq!(item(&m, id).status, Status::Paused);
+    let m = open(&dir, settings(&dir, 3, 2)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(item(&m, id).status, Status::Paused, "a paused download must not restart");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_then_cancel_cancels() {
+    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), ..Config::default() }).await;
+    let dir = tmp("pausecancel");
+    let m = open(&dir, settings(&dir, 3, 2)).await;
+    let id = m.add(&format!("http://{addr}/file")).await.unwrap();
+    wait_for(&m, id, Status::Running, 5).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    m.pause(id).await;
+    m.cancel(id).await;
+    wait_for(&m, id, Status::Failed("cancelled".into()), 5).await;
+    let mut part = item(&m, id).path.into_os_string();
+    part.push(".part");
+    assert!(!PathBuf::from(part).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_all_pauses_waiting_too() {
+    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), ..Config::default() }).await;
+    let dir = tmp("pauseall");
+    let m = open(&dir, settings(&dir, 1, 1)).await;
+    let ids = futures_ids(&m, &format!("http://{addr}/file"), 3).await;
+    wait_for(&m, ids[0], Status::Running, 5).await;
+    m.pause_all().await;
+    for id in &ids {
+        wait_for(&m, *id, Status::Paused, 5).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(m.list().iter().all(|i| i.status == Status::Paused), "{:?}", m.list());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_waiting_item_never_starts() {
+    let addr = spawn(Config { size: MIB, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
+    let dir = tmp("pausewait");
+    let m = open(&dir, settings(&dir, 1, 1)).await;
+    let a = m.add(&format!("http://{addr}/file")).await.unwrap();
+    let b = m.add(&format!("http://{addr}/file")).await.unwrap();
+    m.pause(b).await;
+    wait_for(&m, a, Status::Done, 20).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(item(&m, b).status, Status::Paused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_paused_deletes_part() {
+    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), ..Config::default() }).await;
+    let dir = tmp("removepaused");
+    let m = open(&dir, settings(&dir, 3, 2)).await;
+    let id = m.add(&format!("http://{addr}/file")).await.unwrap();
+    wait_for(&m, id, Status::Running, 5).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    m.pause(id).await;
+    wait_for(&m, id, Status::Paused, 5).await;
+    let mut part = item(&m, id).path.into_os_string();
+    part.push(".part");
+    assert!(PathBuf::from(&part).exists());
+    m.remove(id).await;
+    assert!(!PathBuf::from(&part).exists(), "a removed unfinished download must not leave its .part");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_adds_get_distinct_paths() {
+    let addr = spawn(Config { size: MIB, per_conn_bps: Some(MIB / 4), ..Config::default() }).await;
+    let dir = tmp("concurrent");
+    let m = std::sync::Arc::new(open(&dir, settings(&dir, 1, 1)).await);
+    let url = format!("http://{addr}/file");
+    let tasks: Vec<_> = (0..6).map(|_| {
+        let (m, url) = (m.clone(), url.clone());
+        tokio::spawn(async move { m.add(&url).await.unwrap() })
+    }).collect();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let paths: std::collections::HashSet<_> = m.list().into_iter().map(|i| i.path.to_string_lossy().to_lowercase()).collect();
+    assert_eq!(paths.len(), 6, "{paths:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn case_insensitive_name_reserved() {
+    let a = spawn(Config { size: MIB, per_conn_bps: Some(MIB / 4), content_disposition: Some("attachment; filename=\"File.zip\"".into()), ..Config::default() }).await;
+    let b = spawn(Config { size: MIB, content_disposition: Some("attachment; filename=\"file.zip\"".into()), ..Config::default() }).await;
+    let dir = tmp("caseins");
+    let m = open(&dir, settings(&dir, 1, 1)).await;
+    let ia = m.add(&format!("http://{a}/file")).await.unwrap();
+    let ib = m.add(&format!("http://{b}/file")).await.unwrap();
+    let (pa, pb) = (item(&m, ia).path, item(&m, ib).path);
+    assert_ne!(pa.to_string_lossy().to_lowercase(), pb.to_string_lossy().to_lowercase());
+    assert_eq!(pb.file_name().unwrap(), "file (1).zip");
+}

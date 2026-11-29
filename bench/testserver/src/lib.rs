@@ -34,6 +34,9 @@ pub struct Config {
     /// Ranges starting after byte 0 are answered one byte late (honest Content-Range, wrong start).
     pub shift_ranges: bool,
     pub content_disposition: Option<String>,
+    /// After this many bytes were sent to that client IP, its streams break and its new requests get 500
+    /// (a network that dies mid-download).
+    pub dead_peer_after: Option<(IpAddr, u64)>,
 }
 
 impl Default for Config {
@@ -50,6 +53,7 @@ impl Default for Config {
             status_after_first: None,
             shift_ranges: false,
             content_disposition: None,
+            dead_peer_after: None,
         }
     }
 }
@@ -72,6 +76,7 @@ struct AppState {
     requests: Arc<AtomicUsize>,
     stalled: Arc<AtomicBool>,
     peers: Arc<Mutex<HashSet<IpAddr>>>,
+    sent_to_dead: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Decrements the open-connection count when the response body is dropped.
@@ -88,7 +93,7 @@ pub fn router(cfg: Config) -> Router {
 }
 
 fn router_shared(cfg: Arc<RwLock<Config>>, peers: Arc<Mutex<HashSet<IpAddr>>>) -> Router {
-    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default(), peers };
+    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default(), peers, sent_to_dead: Arc::default() };
     Router::new().route("/file", get(serve_file)).with_state(state)
 }
 
@@ -152,6 +157,12 @@ async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<S
     if let Some(code) = cfg.status_after_first.filter(|_| nth > 0) {
         return status(StatusCode::from_u16(code).unwrap(), "fault mode");
     }
+    let dead = cfg.dead_peer_after.filter(|(ip, _)| *ip == peer.ip());
+    if let Some((_, limit)) = dead {
+        if st.sent_to_dead.load(Ordering::SeqCst) >= limit {
+            return status(StatusCode::INTERNAL_SERVER_ERROR, "network gone");
+        }
+    }
     if cfg.require_user_agent && !headers.contains_key(header::USER_AGENT) {
         return status(StatusCode::FORBIDDEN, "user agent required");
     }
@@ -169,12 +180,20 @@ async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<S
 
     let bps = cfg.per_conn_bps;
     let etag = cfg.etag.clone();
+    let dead_limit = dead.map(|(_, l)| l);
+    let sent_to_dead = st.sent_to_dead.clone();
     let began = Instant::now();
     let stream = futures_util::stream::unfold((start, guard), move |(pos, guard)| {
         let etag = etag.clone();
+        let sent_to_dead = sent_to_dead.clone();
         async move {
             if pos > end || len == 0 {
                 return None;
+            }
+            if let Some(limit) = dead_limit {
+                if sent_to_dead.fetch_add(CHUNK, Ordering::SeqCst) >= limit {
+                    return Some((Err(std::io::Error::other("network gone")), (end + 1, guard)));
+                }
             }
             if stall && pos > start {
                 std::future::pending::<()>().await; // silent, connection stays open
@@ -193,7 +212,7 @@ async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<S
     let h = r.headers_mut();
     h.insert(header::ETAG, HeaderValue::from_str(&etag_q).unwrap());
     if let Some(cd) = &cfg.content_disposition {
-        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(cd).unwrap());
+        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_bytes(cd.as_bytes()).unwrap()); // raw UTF-8 allowed
     }
     if cfg.ranges {
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));

@@ -98,6 +98,11 @@ impl History {
         let _ = db.execute("UPDATE downloads SET size = ?2 WHERE id = ?1", params![id, size as i64]);
     }
 
+    pub fn set_path(&self, id: i64, path: &Path) {
+        let db = self.db.lock().unwrap();
+        let _ = db.execute("UPDATE downloads SET path = ?2 WHERE id = ?1", params![id, path.to_string_lossy()]);
+    }
+
     pub fn remove(&self, id: i64) {
         let db = self.db.lock().unwrap();
         let _ = db.execute("DELETE FROM downloads WHERE id = ?1", params![id]);

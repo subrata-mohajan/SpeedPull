@@ -37,7 +37,8 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo, Err
         ranges,
         etag: text(ETAG).map(str::to_owned),
         last_modified: text(LAST_MODIFIED).map(str::to_owned),
-        content_disposition: text(CONTENT_DISPOSITION).map(str::to_owned),
+        // Many servers send raw UTF-8 names (e.g. Bangla) here, which to_str() would reject.
+        content_disposition: h.get(CONTENT_DISPOSITION).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
     })
     // body dropped here without being read
 }

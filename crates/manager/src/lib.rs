@@ -7,6 +7,7 @@ mod settings;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -17,8 +18,8 @@ use speedpull_core::naming::free_path_with;
 use speedpull_core::netif::list_networks;
 use speedpull_core::probe::suggest_name;
 use speedpull_core::Error;
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use speedpull_core::store::Store;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 pub use history::{Item, Status};
@@ -56,27 +57,55 @@ pub struct Snapshot {
     pub total_bps: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a running download is being stopped. Declared weakest first: a stronger reason is never downgraded
+/// (Pause then Quit stays paused; Pause then Cancel cancels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Intent {
     Run,
-    Pause,
-    Cancel,
     /// App is closing: leave the item marked Running so the next start resumes it.
     Shutdown,
+    Pause,
+    Cancel,
 }
 
 struct Run {
     cancel: CancellationToken,
     intent: Arc<Mutex<Intent>>,
-    handle: Option<JoinHandle<()>>,
+    /// Becomes true once the task has written its final status and left the running map.
+    done: watch::Receiver<bool>,
+}
+
+impl Run {
+    fn stop(&self, why: Intent) -> watch::Receiver<bool> {
+        let mut i = self.intent.lock().unwrap();
+        if why > *i {
+            *i = why;
+        }
+        self.cancel.cancel();
+        self.done.clone()
+    }
+}
+
+async fn wait_done(mut rx: watch::Receiver<bool>) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 struct Inner {
     db_path: PathBuf,
     history: history::History,
     settings: Mutex<Settings>,
+    /// Every start/stop decision happens under this lock, so pause/cancel/remove can't race schedule().
     running: Mutex<HashMap<i64, Run>>,
     progress: Mutex<HashMap<i64, ItemProgress>>,
+    /// Tauri calls some methods from its main thread, outside the runtime: always spawn through this.
+    rt: tokio::runtime::Handle,
+    /// Name choice + insert must be atomic, or two quick adds share one file.
+    add_lock: Mutex<()>,
+    closing: AtomicBool,
 }
 
 pub struct Manager {
@@ -142,6 +171,9 @@ impl Manager {
             settings: Mutex::new(settings),
             running: Mutex::default(),
             progress: Mutex::default(),
+            rt: tokio::runtime::Handle::current(),
+            add_lock: Mutex::new(()),
+            closing: AtomicBool::new(false),
         });
         tokio::spawn(emit_snapshots(Arc::downgrade(&inner), events));
         schedule(&inner);
@@ -153,17 +185,43 @@ impl Manager {
         let name = suggest_name(url).await;
         let folder = self.inner.settings.lock().unwrap().folder.clone();
         std::fs::create_dir_all(&folder)?;
-        // Queued items don't exist on disk yet, so their names are reserved through the list.
-        let listed: Vec<PathBuf> = self.list().into_iter().filter(|i| i.status != Status::Done).map(|i| i.path).collect();
-        let path = free_path_with(&folder, &name, |p| listed.iter().any(|l| l == p));
-        let id = self.inner.history.add(url, &path).map_err(|e| Error::Io(e.to_string()))?;
+        let id = {
+            let _one_at_a_time = self.inner.add_lock.lock().unwrap();
+            // Queued items don't exist on disk yet: reserve their names (and their .part) through the list.
+            // NTFS ignores case, so compare lower-case.
+            let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+            let listed: Vec<String> = self
+                .list()
+                .into_iter()
+                .filter(|i| i.status != Status::Done)
+                .flat_map(|i| [lower(&i.path), lower(&part_of(&i.path))])
+                .collect();
+            let path = free_path_with(&folder, &name, |p| listed.contains(&lower(p)) || listed.contains(&lower(&part_of(p))));
+            self.inner.history.add(url, &path).map_err(|e| Error::Io(e.to_string()))?
+        };
         schedule(&self.inner);
         Ok(id)
     }
 
     pub async fn pause(&self, id: i64) {
-        if !self.signal(id, Intent::Pause) && self.status(id) == Some(Status::Waiting) {
+        let running = self.inner.running.lock().unwrap();
+        if let Some(r) = running.get(&id) {
+            r.stop(Intent::Pause);
+        } else if self.status(id) == Some(Status::Waiting) {
             self.inner.history.set_status(id, &Status::Paused);
+        }
+    }
+
+    /// Pauses running downloads and the ones waiting in the queue (so nothing starts in their place).
+    pub async fn pause_all(&self) {
+        let running = self.inner.running.lock().unwrap();
+        for it in self.list() {
+            if it.status == Status::Waiting && !running.contains_key(&it.id) {
+                self.inner.history.set_status(it.id, &Status::Paused);
+            }
+        }
+        for r in running.values() {
+            r.stop(Intent::Pause);
         }
     }
 
@@ -176,22 +234,38 @@ impl Manager {
 
     /// Stops the download and deletes its partial data.
     pub async fn cancel(&self, id: i64) {
-        if !self.signal(id, Intent::Cancel) {
-            if let Some(it) = self.item(id) {
-                if it.status != Status::Done {
-                    let _ = std::fs::remove_file(part_of(&it.path));
-                    self.inner.history.set_status(id, &Status::Failed("cancelled".into()));
-                }
+        let running = self.inner.running.lock().unwrap();
+        if let Some(r) = running.get(&id) {
+            r.stop(Intent::Cancel);
+        } else if let Some(it) = self.item(id) {
+            if it.status != Status::Done {
+                forget_partial(&self.inner, &it);
+                self.inner.history.set_status(id, &Status::Failed("cancelled".into()));
             }
         }
     }
 
-    /// Removes the item from the list; a finished file stays on disk.
+    /// Removes the item from the list; a finished file stays on disk, unfinished data is deleted.
     pub async fn remove(&self, id: i64) {
-        if let Some(h) = self.stop(id, Intent::Cancel) {
-            let _ = h.await;
+        let rx = {
+            let running = self.inner.running.lock().unwrap();
+            match running.get(&id) {
+                Some(r) => Some(r.stop(Intent::Cancel)),
+                None => {
+                    if let Some(it) = self.item(id) {
+                        if it.status != Status::Done {
+                            forget_partial(&self.inner, &it);
+                        }
+                    }
+                    self.inner.history.remove(id);
+                    None
+                }
+            }
+        };
+        if let Some(rx) = rx {
+            wait_done(rx).await;
+            self.inner.history.remove(id);
         }
-        self.inner.history.remove(id);
     }
 
     pub fn list(&self) -> Vec<Item> {
@@ -207,12 +281,13 @@ impl Manager {
         schedule(&self.inner);
     }
 
-    /// Stops everything for app exit; running items stay marked Running so they resume next time.
+    /// Stops everything for app exit; running items stay marked Running so they resume next time,
+    /// but anything already being paused or cancelled finishes that first.
     pub async fn shutdown(&self) {
-        let ids: Vec<i64> = self.inner.running.lock().unwrap().keys().copied().collect();
-        let handles: Vec<_> = ids.into_iter().filter_map(|id| self.stop(id, Intent::Shutdown)).collect();
-        for h in handles {
-            let _ = h.await;
+        self.inner.closing.store(true, Ordering::SeqCst);
+        let waits: Vec<_> = self.inner.running.lock().unwrap().values().map(|r| r.stop(Intent::Shutdown)).collect();
+        for w in waits {
+            wait_done(w).await;
         }
     }
 
@@ -223,23 +298,21 @@ impl Manager {
     fn status(&self, id: i64) -> Option<Status> {
         self.item(id).map(|i| i.status)
     }
+}
 
-    /// Tells a running download why it is being stopped. False if it isn't running.
-    fn signal(&self, id: i64, why: Intent) -> bool {
-        self.stop(id, why).is_some()
-    }
-
-    fn stop(&self, id: i64, why: Intent) -> Option<JoinHandle<()>> {
-        let mut running = self.inner.running.lock().unwrap();
-        let run = running.get_mut(&id)?;
-        *run.intent.lock().unwrap() = why;
-        run.cancel.cancel();
-        run.handle.take()
+/// Deletes an unfinished download's .part and its resume state.
+fn forget_partial(inner: &Inner, it: &Item) {
+    let _ = std::fs::remove_file(part_of(&it.path));
+    if let Ok(s) = Store::open(&inner.db_path) {
+        let _ = s.clear(&it.url, &it.path);
     }
 }
 
 /// Starts waiting items, oldest first, up to the parallel limit.
 fn schedule(inner: &Arc<Inner>) {
+    if inner.closing.load(Ordering::SeqCst) {
+        return;
+    }
     let parallel = inner.settings.lock().unwrap().parallel.max(1);
     let mut running = inner.running.lock().unwrap();
     for it in inner.history.list() {
@@ -250,13 +323,14 @@ fn schedule(inner: &Arc<Inner>) {
             inner.history.set_status(it.id, &Status::Running);
             let cancel = CancellationToken::new();
             let intent = Arc::new(Mutex::new(Intent::Run));
-            let handle = tokio::spawn(run_item(inner.clone(), it.clone(), cancel.clone(), intent.clone()));
-            running.insert(it.id, Run { cancel, intent, handle: Some(handle) });
+            let (done_tx, done) = watch::channel(false);
+            inner.rt.spawn(run_item(inner.clone(), it.clone(), cancel.clone(), intent.clone(), done_tx));
+            running.insert(it.id, Run { cancel, intent, done });
         }
     }
 }
 
-async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent: Arc<Mutex<Intent>>) {
+async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent: Arc<Mutex<Intent>>, done: watch::Sender<bool>) {
     let s = inner.settings.lock().unwrap().clone();
     let opts = Options {
         url: it.url.clone(),
@@ -286,15 +360,18 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
     let _ = forward.await;
     let why = *intent.lock().unwrap();
     let status = match (&result, why) {
-        (Ok(_), _) => {
-            if let Ok(m) = std::fs::metadata(&it.path) {
+        (Ok(r), _) => {
+            if r.path != it.path {
+                inner.history.set_path(it.id, &r.path); // a user file took the name meanwhile
+            }
+            if let Ok(m) = std::fs::metadata(&r.path) {
                 inner.history.set_size(it.id, m.len());
             }
             Some(Status::Done)
         }
         (Err(Error::Cancelled), Intent::Pause) => Some(Status::Paused),
         (Err(Error::Cancelled), Intent::Cancel) => {
-            let _ = std::fs::remove_file(part_of(&it.path));
+            forget_partial(&inner, &it);
             Some(Status::Failed("cancelled".into()))
         }
         (Err(Error::Cancelled), Intent::Shutdown) => None, // stays Running → resumes next start
@@ -305,9 +382,8 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
     }
     inner.progress.lock().unwrap().remove(&it.id);
     inner.running.lock().unwrap().remove(&it.id);
-    if why != Intent::Shutdown {
-        schedule(&inner);
-    }
+    let _ = done.send(true);
+    schedule(&inner); // no-op while closing
 }
 
 async fn emit_snapshots(inner: Weak<Inner>, events: mpsc::Sender<Snapshot>) {

@@ -34,6 +34,16 @@ fn kind_from(t: InterfaceType) -> NetKind {
     }
 }
 
+/// VPN, tunnel and virtual-machine adapters: never used as an extra network (it would bypass a VPN).
+fn is_virtual(t: InterfaceType, name: &str) -> bool {
+    const MARKS: [&str; 14] = [
+        "virtual", "vpn", "tap-", "wireguard", "vethernet", "vmware", "virtualbox", "hyper-v", "loopback", "tailscale",
+        "zerotier", "npcap", "wintun", "tunnel",
+    ];
+    let n = name.to_ascii_lowercase();
+    matches!(t, InterfaceType::Tunnel | InterfaceType::Ppp) || MARKS.iter().any(|m| n.contains(m))
+}
+
 /// "{4D36E972-...}" and "4d36e972-..." compare equal.
 fn norm_guid(s: &str) -> String {
     s.trim_matches(|c| c == '{' || c == '}').to_ascii_lowercase()
@@ -44,6 +54,10 @@ pub fn list_networks() -> Vec<Network> {
     netdev::get_interfaces()
         .into_iter()
         .filter(|i| i.is_up() && !i.is_loopback())
+        .filter(|i| {
+            let label = format!("{} {}", i.friendly_name.as_deref().unwrap_or(""), i.description.as_deref().unwrap_or(""));
+            !is_virtual(i.if_type, &label)
+        })
         .filter_map(|i| {
             let gw = i.gateway.as_ref()?;
             let v4 = i.ipv4.iter().map(|n| IpAddr::V4(n.addr())).find(|ip| !ip.is_loopback());
@@ -106,6 +120,19 @@ mod tests {
             assert!(!n.local_ip.is_loopback(), "{n:?}");
             assert!(n.id.contains('/'), "id = adapter/gateway: {n:?}");
         }
+    }
+
+    #[test]
+    fn virtual_adapters_are_skipped() {
+        assert!(is_virtual(InterfaceType::Tunnel, "Some adapter"));
+        assert!(is_virtual(InterfaceType::Ppp, "Dial-up"));
+        assert!(is_virtual(InterfaceType::Ethernet, "WireGuard Tunnel"));
+        assert!(is_virtual(InterfaceType::Ethernet, "TAP-Windows Adapter V9"));
+        assert!(is_virtual(InterfaceType::Ethernet, "vEthernet (Default Switch)"));
+        assert!(is_virtual(InterfaceType::Ethernet, "VMware Virtual Ethernet Adapter for VMnet8"));
+        assert!(is_virtual(InterfaceType::Ethernet, "OpenVPN Data Channel Offload"));
+        assert!(!is_virtual(InterfaceType::Ethernet, "Realtek PCIe GbE Family Controller"));
+        assert!(!is_virtual(InterfaceType::Wireless80211, "Intel(R) Wi-Fi 6 AX201"));
     }
 
     #[test]

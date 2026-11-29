@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use speedpull_core::netif::{list_networks as nets, NetKind};
-use speedpull_manager::{Item, Manager, Settings, Snapshot, Status};
+use speedpull_manager::{Item, Manager, Settings, Snapshot};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager as _, State, WindowEvent};
@@ -148,13 +148,8 @@ pub fn run() {
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "show" => show_main(app),
                     "pause_all" => {
-                        let state = app.state::<AppState>();
-                        let running: Vec<i64> = state.mgr.list().into_iter().filter(|i| i.status == Status::Running).map(|i| i.id).collect();
-                        tauri::async_runtime::block_on(async {
-                            for id in running {
-                                state.mgr.pause(id).await;
-                            }
-                        });
+                        // Also pauses queued items, so nothing starts in place of the paused ones.
+                        tauri::async_runtime::block_on(app.state::<AppState>().mgr.pause_all());
                     }
                     "quit" => {
                         // Running downloads stay marked running and resume on next start.

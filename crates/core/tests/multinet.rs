@@ -77,3 +77,13 @@ async fn single_default_source_unchanged() {
     assert!(r.peak_conns > 4, "peak {}", r.peak_conns);
     assert_eq!(r.per_network.len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_dying_midway_is_dropped() {
+    let dead: IpAddr = "127.0.0.2".parse().unwrap();
+    let cfg = Config { size: 32 * MIB, per_conn_bps: Some(2 * MIB), dead_peer_after: Some((dead, 4 * MIB)), ..Config::default() };
+    let (addr, _) = spawn_recording(cfg).await;
+    let dir = tmp("dying");
+    run(opts(format!("http://{addr}/file"), &dir, vec![src("127.0.0.1"), src("127.0.0.2")])).await;
+    assert_file_ok(&dir.join("out.bin"), 32 * MIB);
+}

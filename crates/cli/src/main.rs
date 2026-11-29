@@ -95,6 +95,7 @@ async fn main() -> ExitCode {
                 r.peak_conns,
                 r.rejects
             );
+            println!("Saved to {}", r.path.display()); // may differ if a file took the name meanwhile
             ExitCode::SUCCESS
         }
         Err(Error::Cancelled) => {
