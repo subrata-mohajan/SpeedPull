@@ -11,3 +11,6 @@ time,server,tool,seconds,MB_downloaded,avg_MBps,avg_Mbps,note
 2026-11-29T17:28:46,thinkbroadband-uk,curl,20,447,22.3,179,http 200
 2026-11-29T17:29:09,thinkbroadband-uk,aria2c-4,20,527,26.4,211,
 2026-11-29T17:29:32,thinkbroadband-uk,aria2c-16,20,791,39.5,316,
+2026-11-29T18:28:39,thinkbroadband-uk,curl,20,188,9.4,75,http 200
+2026-11-29T18:29:02,thinkbroadband-uk,aria2c-16,20,482,24.1,193,
+2026-11-29T18:29:35,local-lab,speedpull,8,281,35.1,281,14 conn at end

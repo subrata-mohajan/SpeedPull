@@ -4,7 +4,7 @@ Speed = bytes the tool itself reports as downloaded / test duration.
 (The Windows adapter counter was tried first and read 1.3-2x too high, so it is not used.)
 
 Usage:
-    python -I bench/run_bench.py                       # curl + aria2c, 30 s per test
+    python -I bench/run_bench.py                       # all tools, 30 s per test
     python -I bench/run_bench.py --seconds 20 --tools aria2c-4 aria2c-16
 Results are appended to bench/results/results.csv.
 """
@@ -24,11 +24,17 @@ SERVERS = {
     "vultr-london": "https://lon-gb-ping.vultr.com/vultr.com.1000MB.bin",
     "ovh-france": "https://proof.ovh.net/files/1Gb.dat",
     "thinkbroadband-uk": "http://ipv4.download.thinkbroadband.com/1GB.zip",
+    # local lab: target/release/testserver.exe --size 1G --per-conn 5M --port 8765
+    "local-lab": "http://127.0.0.1:8765/file",
 }
+
+SPEEDPULL_EXE = Path(__file__).resolve().parent.parent / "target" / "release" / "speedpull.exe"
 
 UNITS = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
 # aria2 progress readout, e.g. "[#b63bad 8.5MiB/0.9GiB(0%) CN:1 DL:1.2MiB"
 ARIA2_READOUT = re.compile(rb"\[#\w+ ([\d.]+)(B|KiB|MiB|GiB)/")
+# speedpull progress line, e.g. "47.0 MB/s  9 conn  28%  303.6 MB" (decimal units)
+SPEEDPULL_LINE = re.compile(rb"(\d+) conn.*?([\d.]+) (MB|GB)\s*$", re.M)
 
 
 def run_curl(url: str, seconds: int, _out: Path) -> tuple[int, str]:
@@ -58,7 +64,24 @@ def run_aria2(url: str, seconds: int, out: Path, conns: int) -> tuple[int, str]:
     return done, note
 
 
+def run_speedpull(url: str, seconds: int, out: Path) -> tuple[int, str]:
+    proc = subprocess.Popen([str(SPEEDPULL_EXE), "get", url, "-o", str(out / "f.bin")],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        output, _ = proc.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        output, _ = proc.communicate()
+    lines = SPEEDPULL_LINE.findall(output)
+    if not lines:
+        return 0, output.decode(errors="replace").strip().splitlines()[-1][:80]
+    conns, amount, unit = lines[-1]
+    done = int(float(amount) * (1e9 if unit == b"GB" else 1e6))
+    return done, f"{int(conns)} conn at end"
+
+
 TOOLS = {
+    "speedpull": run_speedpull,
     "curl": run_curl,
     "aria2c-4": lambda u, s, o: run_aria2(u, s, o, 4),
     "aria2c-16": lambda u, s, o: run_aria2(u, s, o, 16),
