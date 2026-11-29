@@ -6,7 +6,7 @@ Rough sizes assume one developer with AI help. Each phase ends with a usable bui
 - [x] Name: SpeedPull (site on speedpull.vercel.app, no domain)
 - [x] License: GPL-3.0 + section 7 name terms (LICENSING.md); LICENSE + NOTICE in repo
 - [x] Payout route: SupportKori (BD) + Open Collective (international); GitHub Sponsors not available in BD (GROWTH.md)
-- [~] Benchmark run 1 done for curl + aria2 (bench/RESULTS.md); NDM still to measure; IDM/FDM not installed
+- [x] Benchmark run 1: curl, aria2, NDM, FDM (bench/RESULTS.md). Bar to beat: 37.5-39.5 MB/s on ThinkBroadband; all tools fail on Vultr 503. IDM not tested.
 - [x] GitHub repo: github.com/subrata-mohajan/SpeedPull (main + develop), **private** until the go-public gate below passes
 
 ## Phase 1 — Core engine + CLI (3–4 weeks)
