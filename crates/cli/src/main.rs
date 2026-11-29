@@ -80,6 +80,7 @@ async fn main() -> ExitCode {
         tick: Duration::from_secs(1),
         stall: Duration::from_secs(30),
         retry_base: Duration::from_millis(500),
+        sources: vec![],
     };
     let result = download(opts, tx).await;
     let _ = printer.await;

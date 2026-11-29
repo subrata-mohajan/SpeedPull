@@ -26,6 +26,7 @@ fn opts(url: String, dir: &Path) -> Options {
         tick: Duration::from_millis(300),
         stall: Duration::from_secs(1),
         retry_base: Duration::from_millis(10),
+        sources: vec![],
     }
 }
 
