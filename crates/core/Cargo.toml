@@ -1,0 +1,18 @@
+[package]
+name = "speedpull-core"
+description = "SpeedPull download engine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "speedpull_core"
+
+[dependencies]
+tokio.workspace = true
+reqwest.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+testserver = { path = "../../bench/testserver" }

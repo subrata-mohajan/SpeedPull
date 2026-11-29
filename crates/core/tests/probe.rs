@@ -1,0 +1,34 @@
+use speedpull_core::probe::probe;
+use testserver::{spawn, Config};
+
+#[tokio::test]
+async fn probe_range_server() {
+    let addr = spawn(Config::default()).await;
+    let p = probe(&reqwest::Client::new(), &format!("http://{addr}/file")).await.unwrap();
+    assert_eq!(p.size, Some(64 << 20));
+    assert!(p.ranges);
+    assert_eq!(p.etag.as_deref(), Some("\"v1\""));
+}
+
+#[tokio::test]
+async fn probe_no_range_server() {
+    let addr = spawn(Config { size: 5000, ranges: false, ..Config::default() }).await;
+    let p = probe(&reqwest::Client::new(), &format!("http://{addr}/file")).await.unwrap();
+    assert!(!p.ranges);
+    assert_eq!(p.size, Some(5000));
+}
+
+#[tokio::test]
+async fn probe_no_length() {
+    let addr = spawn(Config { size: 5000, ranges: false, content_length: false, ..Config::default() }).await;
+    let p = probe(&reqwest::Client::new(), &format!("http://{addr}/file")).await.unwrap();
+    assert!(!p.ranges);
+    assert_eq!(p.size, None);
+}
+
+#[tokio::test]
+async fn probe_http_error() {
+    let addr = spawn(Config::default()).await;
+    let e = probe(&reqwest::Client::new(), &format!("http://{addr}/missing")).await.unwrap_err();
+    assert!(matches!(e, speedpull_core::Error::Http(404)), "{e:?}");
+}
