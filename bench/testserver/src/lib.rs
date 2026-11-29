@@ -1,12 +1,13 @@
 //! Local HTTP test server: serves deterministic bytes at `GET /file`, with an optional
 //! per-connection speed cap, a connection limit (HTTP 503 beyond it), and fault modes for tests.
 
-use std::net::SocketAddr;
+use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
 use axum::routing::get;
 use axum::Router;
@@ -32,6 +33,10 @@ pub struct Config {
     pub status_after_first: Option<u16>,
     /// Ranges starting after byte 0 are answered one byte late (honest Content-Range, wrong start).
     pub shift_ranges: bool,
+    pub content_disposition: Option<String>,
+    /// After this many bytes were sent to that client IP, its streams break and its new requests get 500
+    /// (a network that dies mid-download).
+    pub dead_peer_after: Option<(IpAddr, u64)>,
 }
 
 impl Default for Config {
@@ -47,6 +52,8 @@ impl Default for Config {
             stall_once: false,
             status_after_first: None,
             shift_ranges: false,
+            content_disposition: None,
+            dead_peer_after: None,
         }
     }
 }
@@ -68,6 +75,8 @@ struct AppState {
     open: Arc<AtomicUsize>,
     requests: Arc<AtomicUsize>,
     stalled: Arc<AtomicBool>,
+    peers: Arc<Mutex<HashSet<IpAddr>>>,
+    sent_to_dead: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Decrements the open-connection count when the response body is dropped.
@@ -80,12 +89,17 @@ impl Drop for ConnGuard {
 }
 
 pub fn router(cfg: Config) -> Router {
-    router_shared(Arc::new(RwLock::new(cfg)))
+    router_shared(Arc::new(RwLock::new(cfg)), Arc::default())
 }
 
-fn router_shared(cfg: Arc<RwLock<Config>>) -> Router {
-    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default() };
+fn router_shared(cfg: Arc<RwLock<Config>>, peers: Arc<Mutex<HashSet<IpAddr>>>) -> Router {
+    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default(), peers, sent_to_dead: Arc::default() };
     Router::new().route("/file", get(serve_file)).with_state(state)
+}
+
+/// Serves until the process ends; the handler needs the peer address.
+pub async fn serve(listener: tokio::net::TcpListener, app: Router) {
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
 }
 
 /// Binds 127.0.0.1 on a free port and serves in the background.
@@ -95,12 +109,25 @@ pub async fn spawn(cfg: Config) -> SocketAddr {
 
 /// Like `spawn`, but the returned config can be changed while running; each request reads it fresh.
 pub async fn spawn_shared(cfg: Config) -> (SocketAddr, Arc<RwLock<Config>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let shared = Arc::new(RwLock::new(cfg));
-    let app = router_shared(shared.clone());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (addr, shared, _) = spawn_full(cfg).await;
     (addr, shared)
+}
+
+/// Like `spawn`, plus the set of client IPs that connected (to check multi-network downloads).
+pub async fn spawn_recording(cfg: Config) -> (SocketAddr, Arc<Mutex<HashSet<IpAddr>>>) {
+    let (addr, _, peers) = spawn_full(cfg).await;
+    (addr, peers)
+}
+
+async fn spawn_full(cfg: Config) -> (SocketAddr, Arc<RwLock<Config>>, Arc<Mutex<HashSet<IpAddr>>>) {
+    // 0.0.0.0 so clients bound to 127.0.0.2 etc. can reach it; tests still use 127.0.0.1 in the URL.
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let shared = Arc::new(RwLock::new(cfg));
+    let peers: Arc<Mutex<HashSet<IpAddr>>> = Arc::default();
+    let app = router_shared(shared.clone(), peers.clone());
+    tokio::spawn(serve(listener, app));
+    (SocketAddr::from(([127, 0, 0, 1], port)), shared, peers)
 }
 
 /// Parses `bytes=a-b` or `bytes=a-` into an inclusive range clamped to `size`.
@@ -118,7 +145,8 @@ fn status(code: StatusCode, msg: &'static str) -> Response<Body> {
     r
 }
 
-async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<Body> {
+async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response<Body> {
+    st.peers.lock().unwrap().insert(peer.ip());
     let cfg = st.cfg.read().unwrap().clone();
     let nth = st.requests.fetch_add(1, Ordering::SeqCst);
     let open_now = st.open.fetch_add(1, Ordering::SeqCst) + 1;
@@ -128,6 +156,12 @@ async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<
     }
     if let Some(code) = cfg.status_after_first.filter(|_| nth > 0) {
         return status(StatusCode::from_u16(code).unwrap(), "fault mode");
+    }
+    let dead = cfg.dead_peer_after.filter(|(ip, _)| *ip == peer.ip());
+    if let Some((_, limit)) = dead {
+        if st.sent_to_dead.load(Ordering::SeqCst) >= limit {
+            return status(StatusCode::INTERNAL_SERVER_ERROR, "network gone");
+        }
     }
     if cfg.require_user_agent && !headers.contains_key(header::USER_AGENT) {
         return status(StatusCode::FORBIDDEN, "user agent required");
@@ -146,12 +180,20 @@ async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<
 
     let bps = cfg.per_conn_bps;
     let etag = cfg.etag.clone();
+    let dead_limit = dead.map(|(_, l)| l);
+    let sent_to_dead = st.sent_to_dead.clone();
     let began = Instant::now();
     let stream = futures_util::stream::unfold((start, guard), move |(pos, guard)| {
         let etag = etag.clone();
+        let sent_to_dead = sent_to_dead.clone();
         async move {
             if pos > end || len == 0 {
                 return None;
+            }
+            if let Some(limit) = dead_limit {
+                if sent_to_dead.fetch_add(CHUNK, Ordering::SeqCst) >= limit {
+                    return Some((Err(std::io::Error::other("network gone")), (end + 1, guard)));
+                }
             }
             if stall && pos > start {
                 std::future::pending::<()>().await; // silent, connection stays open
@@ -169,6 +211,9 @@ async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<
     let mut r = Response::new(Body::from_stream(stream));
     let h = r.headers_mut();
     h.insert(header::ETAG, HeaderValue::from_str(&etag_q).unwrap());
+    if let Some(cd) = &cfg.content_disposition {
+        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_bytes(cd.as_bytes()).unwrap()); // raw UTF-8 allowed
+    }
     if cfg.ranges {
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     }

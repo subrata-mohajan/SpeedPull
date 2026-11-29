@@ -1,6 +1,6 @@
 //! Find out a file's size, whether the server accepts byte ranges, and its ETag.
 
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG, LAST_MODIFIED, RANGE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, ETAG, LAST_MODIFIED, RANGE};
 use reqwest::StatusCode;
 
 use crate::Error;
@@ -12,6 +12,7 @@ pub struct ProbeInfo {
     pub ranges: bool,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    pub content_disposition: Option<String>,
 }
 
 /// Sends `GET` with `Range: bytes=0-0` and reads only the headers.
@@ -36,6 +37,24 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo, Err
         ranges,
         etag: text(ETAG).map(str::to_owned),
         last_modified: text(LAST_MODIFIED).map(str::to_owned),
+        // Many servers send raw UTF-8 names (e.g. Bangla) here, which to_str() would reject.
+        content_disposition: h.get(CONTENT_DISPOSITION).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
     })
     // body dropped here without being read
+}
+
+/// File name for a URL: Content-Disposition, then final URL, then the URL itself (Windows-safe).
+/// Falls back to the URL's name if the server can't be reached.
+pub async fn suggest_name(url: &str) -> String {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("SpeedPull/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(15))
+        .build();
+    match client {
+        Ok(c) => match probe(&c, url).await {
+            Ok(p) => crate::naming::file_name(p.content_disposition.as_deref(), &p.final_url, url),
+            Err(_) => crate::naming::file_name(None, url, url),
+        },
+        Err(_) => crate::naming::file_name(None, url, url),
+    }
 }

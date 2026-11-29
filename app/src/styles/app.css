@@ -1,0 +1,104 @@
+/* SpeedPull — "Nothing × Glass": black/white, dot-matrix numbers, one red light, one liquid glass panel. */
+:root {
+  --bg: #0a0a0a;
+  --fg: #f2f2f2;
+  --dim: #a3a3a3; /* 8.4:1 on --bg */
+  --faint: #8a8a8a; /* 6.1:1 on --bg, used for labels >= 12px */
+  --red: #d71921; /* decorative only (dots, light) */
+  --red-text: #ff5a5f; /* 6.3:1 on --bg, for red text */
+  --line: rgba(242, 242, 242, 0.18);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Archivo Variable", "Hind Siliguri", system-ui, sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+:lang(bn) body, .bn { font-family: "Hind Siliguri", "Archivo Variable", system-ui, sans-serif; }
+button { font: inherit; color: inherit; }
+
+.mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; letter-spacing: 0.02em; }
+.dot { font-family: "Doto", "IBM Plex Mono", monospace; font-weight: 900; }
+.dim { color: var(--dim); }
+.faint { color: var(--faint); }
+
+/* Background: one slow red light. Grain lives only inside the glass panel:
+   any page-wide grain over this gradient speckled in WebView2 (tested overlay, underlay, static). */
+.stage { position: relative; height: 100%; overflow: hidden; background: var(--bg); }
+.light {
+  /* A radial gradient, not filter: blur() — WebView2 dithers large blurs into visible speckles. */
+  position: absolute; width: 90vw; height: 90vw; right: -40vw; top: -48vw; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(215, 25, 33, 0.42), rgba(215, 25, 33, 0.16) 45%, rgba(215, 25, 33, 0) 100%);
+  animation: drift 16s ease-in-out infinite alternate;
+}
+@keyframes drift { to { transform: translate(-6vw, 8vh) scale(1.08); } }
+@media (prefers-reduced-motion: reduce) { .light { animation: none; } }
+/* Idle window: keep the light still so the glass blur is not repainted every frame. */
+.stage.idle .light { animation-play-state: paused; }
+
+.app { position: relative; height: 100%; display: flex; flex-direction: column; padding: 22px 28px 18px; gap: 18px; overflow-y: auto; }
+.top { display: flex; justify-content: space-between; align-items: center; }
+.brand { font-size: 22px; letter-spacing: 0.04em; }
+.actions { display: flex; gap: 10px; align-items: center; }
+
+/* Liquid glass: blur + saturation, bright top edge, soft inner rim, diagonal sheen. Hero only (+ small pills). */
+.glass {
+  position: relative; background: rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(18px) saturate(170%); -webkit-backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    inset 1px 0 0 rgba(255, 255, 255, 0.12), 0 12px 28px rgba(0, 0, 0, 0.35);
+}
+.glass::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.2) 0%, transparent 35%, transparent 70%, rgba(255, 255, 255, 0.07) 100%);
+}
+.pill { border: 0; border-radius: 999px; padding: 9px 16px; cursor: pointer; }
+.pill:hover { background: rgba(255, 255, 255, 0.14); }
+.pill:focus-visible, .row-btn:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.icon-btn { width: 38px; height: 38px; padding: 0; display: grid; place-items: center; }
+
+.hero { border-radius: 26px; padding: 22px 24px; background-image: url("../assets/noise.png"); }
+.hero-name { display: flex; justify-content: space-between; gap: 16px; align-items: center; }
+.hero-name .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speed { font-size: clamp(96px, 14vw, 168px); line-height: 0.85; margin-top: 10px; font-variant-numeric: tabular-nums; display: flex; align-items: flex-end; }
+/* Doto's own "." reads like a plus at this size: draw one dot-matrix pixel instead. */
+.pt { display: inline-block; width: 0.09em; height: 0.09em; background: currentColor; margin: 0 0.06em 0.05em; vertical-align: baseline; }
+.meta { display: flex; justify-content: space-between; margin-top: 8px; }
+
+/* Glyph-style progress: solid dots done, faint dots pending. */
+.dots { position: relative; height: 14px; margin-top: 18px; }
+.dots i { position: absolute; inset: 0; background: radial-gradient(circle, var(--fg) 2.2px, transparent 2.6px) 0 0 / 9px 14px repeat-x; }
+.dots i.todo { opacity: 0.18; }
+.dots i.done { transition: clip-path 0.9s linear; }
+
+.rows { display: flex; flex-direction: column; }
+.row { display: grid; grid-template-columns: 1fr auto 96px; gap: 18px; align-items: baseline; padding: 9px 0; border-top: 1px dashed var(--line); }
+.row .num { font-size: 24px; text-align: right; font-variant-numeric: tabular-nums; display: flex; justify-content: flex-end; align-items: flex-end; }
+.doc { color: var(--red-text); text-align: right; grid-column: 2 / 4; }
+
+.queue h2 { margin: 6px 0 4px; font-weight: 400; }
+.q-item { display: grid; grid-template-columns: 1fr auto auto; gap: 14px; align-items: center; padding: 10px 0; border-top: 1px dashed var(--line); cursor: default; }
+.q-item.pick { cursor: pointer; }
+.q-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-actions { display: flex; gap: 4px; }
+.row-btn { background: none; border: 0; padding: 6px 8px; border-radius: 8px; cursor: pointer; color: var(--dim); }
+.row-btn:hover { color: var(--fg); background: rgba(255, 255, 255, 0.08); }
+.failed { color: var(--red-text); }
+
+.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; z-index: 10; }
+.sheet { width: min(560px, 92vw); border-radius: 22px; padding: 22px; background: #121212; border: 1px solid var(--line); }
+.sheet h2 { margin: 0 0 14px; font-weight: 500; }
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.field input, .field select {
+  background: #0a0a0a; color: var(--fg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit;
+}
+.check { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+.sheet-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+.primary { background: var(--fg); color: var(--bg); font-weight: 600; }
+.primary:hover { background: #ffffff; }
+.error { color: var(--red-text); margin: 0 0 10px; }

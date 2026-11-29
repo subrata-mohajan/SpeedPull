@@ -1,7 +1,10 @@
 //! SpeedPull download engine.
 
+pub mod doctor;
 pub mod engine;
 pub mod error;
+pub mod naming;
+pub mod netif;
 pub mod probe;
 pub mod segments;
 pub mod store;

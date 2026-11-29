@@ -32,3 +32,17 @@ async fn probe_http_error() {
     let e = probe(&reqwest::Client::new(), &format!("http://{addr}/missing")).await.unwrap_err();
     assert!(matches!(e, speedpull_core::Error::Http(404)), "{e:?}");
 }
+
+#[tokio::test]
+async fn probe_reads_content_disposition() {
+    let addr = spawn(Config { size: 10, content_disposition: Some("attachment; filename=\"x.bin\"".into()), ..Config::default() }).await;
+    let p = probe(&reqwest::Client::new(), &format!("http://{addr}/file")).await.unwrap();
+    assert_eq!(p.content_disposition.as_deref(), Some("attachment; filename=\"x.bin\""));
+}
+
+#[tokio::test]
+async fn probe_reads_raw_utf8_content_disposition() {
+    let addr = spawn(Config { size: 10, content_disposition: Some("attachment; filename=\"বই.pdf\"".into()), ..Config::default() }).await;
+    let p = probe(&reqwest::Client::new(), &format!("http://{addr}/file")).await.unwrap();
+    assert_eq!(p.content_disposition.as_deref(), Some("attachment; filename=\"বই.pdf\""));
+}

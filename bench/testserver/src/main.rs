@@ -33,5 +33,5 @@ async fn main() {
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     println!("testserver on http://127.0.0.1:{port}/file  {cfg:?}");
-    axum::serve(listener, router(cfg)).await.unwrap();
+    testserver::serve(listener, router(cfg)).await;
 }

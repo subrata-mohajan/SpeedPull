@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use speedpull_core::engine::{download, Options, Progress, DEFAULT_START};
+use speedpull_core::naming::{file_name, free_path};
 use speedpull_core::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -32,50 +33,6 @@ enum Cmd {
     },
 }
 
-/// Last path segment of the URL, percent-decoded and made safe for Windows; "download.bin" if empty.
-fn default_name(url: &str) -> String {
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let path = after_scheme.split(['?', '#']).next().unwrap_or("");
-    let last = match path.split_once('/') {
-        Some((_, p)) => p.rsplit('/').next().unwrap_or(""),
-        None => "", // only a host
-    };
-    let b = last.as_bytes();
-    let hex = |c: u8| (c as char).to_digit(16);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    let name = String::from_utf8_lossy(&out).replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-    if name.trim().is_empty() {
-        "download.bin".into()
-    } else {
-        name
-    }
-}
-
-/// `path` if free, else "name (1).ext", "name (2).ext", ... — never replaces a file the user already has.
-fn free_path(path: PathBuf) -> PathBuf {
-    if !path.exists() {
-        return path;
-    }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (1..)
-        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
-        .expect("some name is free")
-}
-
 /// Decimal units, as speed tests and ISPs use them.
 fn human(bytes: u64) -> String {
     let b = bytes as f64;
@@ -95,7 +52,12 @@ fn state_db() -> PathBuf {
 #[tokio::main]
 async fn main() -> ExitCode {
     let Cmd::Get { url, output, max_conns } = Cli::parse().cmd;
-    let path = free_path(output.unwrap_or_else(|| PathBuf::from(default_name(&url))));
+    // Never replace an existing file: an explicit -o name also gets "name (1).ext" if taken.
+    let wanted = output.unwrap_or_else(|| PathBuf::from(file_name(None, &url, &url)));
+    let dir = wanted.parent().filter(|d| !d.as_os_str().is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let name = wanted.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download.bin".into());
+    // Only a finished file blocks the name: an existing `.part` means "run again to resume".
+    let path = if dir.join(&name).exists() { free_path(&dir, &name) } else { dir.join(&name) };
     let cancel = CancellationToken::new();
     let c = cancel.clone();
     tokio::spawn(async move {
@@ -118,6 +80,7 @@ async fn main() -> ExitCode {
         tick: Duration::from_secs(1),
         stall: Duration::from_secs(30),
         retry_base: Duration::from_millis(500),
+        sources: vec![],
     };
     let result = download(opts, tx).await;
     let _ = printer.await;
@@ -132,6 +95,7 @@ async fn main() -> ExitCode {
                 r.peak_conns,
                 r.rejects
             );
+            println!("Saved to {}", r.path.display()); // may differ if a file took the name meanwhile
             ExitCode::SUCCESS
         }
         Err(Error::Cancelled) => {
@@ -148,15 +112,6 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn file_name_from_url() {
-        assert_eq!(default_name("https://x.com/a/b/ubuntu.iso?token=1"), "ubuntu.iso");
-        assert_eq!(default_name("https://x.com/"), "download.bin");
-        assert_eq!(default_name("https://x.com"), "download.bin");
-        assert_eq!(default_name("https://x.com/a%20b.zip"), "a b.zip");
-        assert_eq!(default_name("https://x.com/a%2Fb%3F.zip"), "a_b_.zip");
-    }
 
     #[test]
     fn human_sizes() {

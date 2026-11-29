@@ -26,6 +26,7 @@ fn opts(url: String, dir: &Path) -> Options {
         tick: Duration::from_millis(300),
         stall: Duration::from_secs(1),
         retry_base: Duration::from_millis(10),
+        sources: vec![],
     }
 }
 
@@ -219,4 +220,66 @@ async fn partial_data_lives_in_part_file() {
     run(opts(url, &dir)).await.unwrap();
     assert!(!dir.join("out.bin.part").exists());
     assert_file_ok(&dir.join("out.bin"), size);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_reports_connection_limit() {
+    use speedpull_core::doctor::Verdict;
+    let addr = spawn(Config { size: 16 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
+    let dir = tmp("doctor");
+    let (tx, mut rx) = mpsc::channel::<Progress>(256);
+    let seen = tokio::spawn(async move {
+        let mut v = Vec::new();
+        while let Some(p) = rx.recv().await {
+            v.push(p.doctor);
+        }
+        v
+    });
+    within(60, download(opts(format!("http://{addr}/file"), &dir), tx)).await.unwrap();
+    let verdicts = seen.await.unwrap();
+    assert!(verdicts.contains(&Verdict::ServerLimitsConnections), "{verdicts:?}");
+}
+
+/// A server that accepts TCP but never answers.
+async fn silent_server() -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = l.accept().await {
+            held.push(s);
+        }
+    });
+    format!("http://{addr}/file")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_server_times_out() {
+    let dir = tmp("silent");
+    let r = within(10, run(opts(silent_server().await, &dir))).await;
+    assert!(matches!(r, Err(Error::Net(_))), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_server_is_cancellable() {
+    let dir = tmp("silentcancel");
+    let mut o = opts(silent_server().await, &dir);
+    o.stall = Duration::from_secs(60);
+    let c = o.cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        c.cancel();
+    });
+    assert_eq!(within(5, run(o)).await.unwrap_err(), Error::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_file_never_replaces_existing() {
+    let addr = spawn(Config { size: 4 * MIB, ..Config::default() }).await;
+    let dir = tmp("noreplace");
+    std::fs::write(dir.join("out.bin"), b"user file").unwrap();
+    let r = run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
+    assert_eq!(std::fs::read(dir.join("out.bin")).unwrap(), b"user file");
+    assert_eq!(r.path, dir.join("out (1).bin"));
+    assert_file_ok(&r.path, 4 * MIB);
 }
