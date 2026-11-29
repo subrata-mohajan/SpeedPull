@@ -23,13 +23,16 @@ There is no official "repo of the day" award. GitHub Trending (daily/weekly/mont
 - Speed Doctor screenshot ("finally tells me why it's slow").
 - Free, no ads, open source, tiny installer.
 
-## Income (software stays free)
+## Income (software stays free) — checked 2026-11-29
 
-| Channel | Note |
-| --- | --- |
-| GitHub Sponsors | Needs a supported payout country/bank — **verify Bangladesh support first** |
-| Buy Me a Coffee / Ko-fi | Payouts via Stripe/PayPal — **PayPal/Stripe receiving from Bangladesh is restricted; verify** |
-| Open Collective | Fiscal host handles money; check payout method to BD |
-| Corporate sponsors | Logo in README once stars > ~2k |
+| Channel | Works from Bangladesh? | Note |
+| --- | --- | --- |
+| **SupportKori** (supportkori.com/subratamohajan) | Yes — already in use | Local donors; payout to BD |
+| **Open Collective** (Open Source Collective host) | Likely | Host pays out via Wise bank transfer; Wise sending BDT to a BD bank must be confirmed on first payout. Host fee ~10% |
+| **Patreon** | Likely | Bank transfer in BDT via Payoneer listed for Bangladesh; 10% platform fee + $0.25 + 1.55% per payout |
+| GitHub Sponsors | **No** | Bangladesh not a supported region to receive funds |
+| Buy Me a Coffee / Ko-fi / Polar | No | Depend on Stripe/PayPal payouts, not available to BD residents |
+| Corporate sponsors | Via Open Collective | Logo in README once stars > ~2k |
 
-Unknown: which payout route actually works for a Bangladesh resident. This is a Phase 0 blocker — check before adding a FUNDING.yml.
+Plan: SupportKori for Bangladeshi donors + Open Collective for international donors and companies.
+Add both to `.github/FUNDING.yml` (`open_collective:` + `custom:` SupportKori URL) at launch.

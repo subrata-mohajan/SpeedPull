@@ -1,0 +1,13 @@
+time,server,tool,seconds,MB_downloaded,avg_MBps,avg_Mbps,note
+2026-11-29T17:25:25,vultr-singapore,curl,20,30,1.5,12,http 200
+2026-11-29T17:25:48,vultr-singapore,aria2c-4,20,0,0.0,0,server 503 (rejects many connections)
+2026-11-29T17:26:11,vultr-singapore,aria2c-16,20,0,0.0,0,server 503 (rejects many connections)
+2026-11-29T17:26:34,vultr-london,curl,20,445,22.2,178,http 200
+2026-11-29T17:26:57,vultr-london,aria2c-4,20,0,0.0,0,server 503 (rejects many connections)
+2026-11-29T17:27:20,vultr-london,aria2c-16,20,0,0.0,0,server 503 (rejects many connections)
+2026-11-29T17:27:37,ovh-france,curl,20,0,0.0,0,http 000
+2026-11-29T17:28:00,ovh-france,aria2c-4,20,0,0.0,0,
+2026-11-29T17:28:23,ovh-france,aria2c-16,20,0,0.0,0,
+2026-11-29T17:28:46,thinkbroadband-uk,curl,20,447,22.3,179,http 200
+2026-11-29T17:29:09,thinkbroadband-uk,aria2c-4,20,527,26.4,211,
+2026-11-29T17:29:32,thinkbroadband-uk,aria2c-16,20,791,39.5,316,
