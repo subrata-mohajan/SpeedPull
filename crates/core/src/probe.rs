@@ -1,6 +1,6 @@
 //! Find out a file's size, whether the server accepts byte ranges, and its ETag.
 
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, ETAG, LAST_MODIFIED, RANGE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, ETAG, LAST_MODIFIED, RANGE};
 use reqwest::StatusCode;
 
 use crate::Error;
@@ -12,6 +12,7 @@ pub struct ProbeInfo {
     pub ranges: bool,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    pub content_disposition: Option<String>,
 }
 
 /// Sends `GET` with `Range: bytes=0-0` and reads only the headers.
@@ -36,6 +37,7 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo, Err
         ranges,
         etag: text(ETAG).map(str::to_owned),
         last_modified: text(LAST_MODIFIED).map(str::to_owned),
+        content_disposition: text(CONTENT_DISPOSITION).map(str::to_owned),
     })
     // body dropped here without being read
 }

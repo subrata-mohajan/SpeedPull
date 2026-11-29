@@ -32,6 +32,7 @@ pub struct Config {
     pub status_after_first: Option<u16>,
     /// Ranges starting after byte 0 are answered one byte late (honest Content-Range, wrong start).
     pub shift_ranges: bool,
+    pub content_disposition: Option<String>,
 }
 
 impl Default for Config {
@@ -47,6 +48,7 @@ impl Default for Config {
             stall_once: false,
             status_after_first: None,
             shift_ranges: false,
+            content_disposition: None,
         }
     }
 }
@@ -169,6 +171,9 @@ async fn serve_file(State(st): State<AppState>, headers: HeaderMap) -> Response<
     let mut r = Response::new(Body::from_stream(stream));
     let h = r.headers_mut();
     h.insert(header::ETAG, HeaderValue::from_str(&etag_q).unwrap());
+    if let Some(cd) = &cfg.content_disposition {
+        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(cd).unwrap());
+    }
     if cfg.ranges {
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     }
