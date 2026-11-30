@@ -1,6 +1,12 @@
 //! SpeedPull desktop app: Tauri commands and tray over `speedpull-manager`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+mod messages;
+mod register;
 
 use serde::Serialize;
 use speedpull_core::netif::{list_networks as nets, NetKind};
@@ -125,9 +131,30 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Answers one message from the browser extension (through speedpull-host.exe).
+async fn handle_message(app: &AppHandle, msg: Value) -> Value {
+    match msg["type"].as_str() {
+        Some("ping") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
+        Some("add") => match messages::to_request(&msg) {
+            Ok(req) => match app.state::<AppState>().mgr.add_with(req).await {
+                Ok(id) => json!({ "ok": true, "id": id }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            },
+            Err(e) => json!({ "ok": false, "error": e }),
+        },
+        _ => json!({ "ok": false, "error": "unknown message" }),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be first: a second launch (e.g. by the browser host) hands over to this one.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == "--background") {
+                show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .setup(|app| {
@@ -136,6 +163,28 @@ pub fn run() {
             let (tx, mut rx) = mpsc::channel::<Snapshot>(8);
             let mgr = tauri::async_runtime::block_on(Manager::open(&data_dir("LOCALAPPDATA").join("state.db"), settings, tx))?;
             app.manage(AppState { mgr, settings_path });
+
+            // The window starts hidden; started by the browser host (--background) it stays in the tray.
+            if !std::env::args().any(|a| a == "--background") {
+                show_main(app.handle());
+            }
+
+            // Browser extension hand-off: register the native host for this user, then answer on the pipe.
+            if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from))
+                && let Err(e) = register::register_all(&data_dir("LOCALAPPDATA").join("host"), &dir.join("speedpull-host.exe"))
+            {
+                eprintln!("native host registration failed: {e}");
+            }
+            let h = app.handle().clone();
+            let handler: speedpull_host::Handler = Arc::new(move |msg: Value| {
+                let h = h.clone();
+                Box::pin(async move { handle_message(&h, msg).await })
+            });
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = speedpull_host::serve(speedpull_host::pipe_name(), handler).await {
+                    eprintln!("browser pipe stopped: {e}");
+                }
+            });
 
             let show = MenuItem::with_id(app, "show", "Show SpeedPull", true, None::<&str>)?;
             let pause_all = MenuItem::with_id(app, "pause_all", "Pause all", true, None::<&str>)?;
