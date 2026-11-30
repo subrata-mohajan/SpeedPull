@@ -3839,6 +3839,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedpull-host"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "speedpull-manager"
 version = "0.1.0"
 dependencies = [
