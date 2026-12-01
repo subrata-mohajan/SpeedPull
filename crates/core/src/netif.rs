@@ -37,7 +37,9 @@ fn kind_from(t: InterfaceType) -> NetKind {
 
 /// VPN, tunnel and virtual-machine adapters: never used as an extra network (it would bypass a VPN).
 fn is_virtual(t: InterfaceType, name: &str) -> bool {
-    const MARKS: [&str; 14] = [
+    // Not "hyper-v": a VM's own NIC is "Microsoft Hyper-V Network Adapter"; the host's switches are caught
+    // by "vethernet"/"virtual".
+    const MARKS: [&str; 13] = [
         "virtual",
         "vpn",
         "tap-",
@@ -45,7 +47,6 @@ fn is_virtual(t: InterfaceType, name: &str) -> bool {
         "vethernet",
         "vmware",
         "virtualbox",
-        "hyper-v",
         "loopback",
         "tailscale",
         "zerotier",
@@ -129,6 +130,14 @@ mod tests {
         assert_eq!(kind_from(InterfaceType::Wwanpp), NetKind::Cellular);
         assert_eq!(kind_from(InterfaceType::Wwanpp2), NetKind::Cellular);
         assert_eq!(kind_from(InterfaceType::Tunnel), NetKind::Other);
+    }
+
+    #[test]
+    fn hyperv_guest_nic_is_real_but_host_switch_is_virtual() {
+        // Inside a Hyper-V/Azure VM this synthetic NIC is the only real network.
+        assert!(!is_virtual(InterfaceType::Ethernet, "Ethernet Microsoft Hyper-V Network Adapter"));
+        assert!(is_virtual(InterfaceType::Ethernet, "vEthernet (Default Switch) Hyper-V Virtual Ethernet Adapter"));
+        assert!(is_virtual(InterfaceType::Ethernet, "Ethernet 2 VirtualBox Host-Only Ethernet Adapter"));
     }
 
     #[test]

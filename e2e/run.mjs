@@ -134,6 +134,8 @@ async function main() {
       throw new Error("extension service worker not found (did Edge load the extension?)");
     });
     const ext = await cdp(sw.webSocketDebuggerUrl);
+    // A freshly loaded extension's worker is still starting: a download fired now would be missed.
+    await waitFor("extension listener", 15000, () => ext.evaluate(`chrome.downloads.onCreated.hasListeners()`));
     log("extension loaded");
 
     await browser.call("Target.createTarget", { url: `http://127.0.0.1:${SERVER_PORT}/file?e2e=1` });
@@ -144,10 +146,24 @@ async function main() {
     }, 1000);
     log("file finished:", path.basename(downloaded));
 
-    const items = await ext.evaluate(`chrome.downloads.search({}).then(d => d.length)`);
-    if (items !== 0) throw new Error(`browser still lists ${items} download(s): the hand-off did not erase it`);
+    // The extension's title carries the hand-off error ("SpeedPull — <reason>"), so report it first.
     const title = await ext.evaluate(`chrome.action.getTitle({})`);
     if (title !== "SpeedPull") throw new Error(`extension reports a problem: ${title}`);
+    // The app can finish before the host's reply reaches the extension, which then erases the browser copy.
+    const listItems = () =>
+      ext.evaluate(`chrome.downloads.search({}).then(d => d.map(x => x.state + "/" + x.bytesReceived + "/" + (x.error || "")))`);
+    const erased = await waitFor("browser entry to be erased", 15000, async () => (await listItems()).length === 0).catch(
+      () => false,
+    );
+    if (!erased) {
+      const items = await listItems();
+      const t = await ext.evaluate(`chrome.action.getTitle({})`);
+      const fresh = fs.readdirSync(DOWNLOADS).filter((n) => !before.has(n));
+      const app = (await hostCall({ type: "ping" }).catch(() => ({}))).ok ? "running" : "not running";
+      throw new Error(
+        `browser still lists downloads ${JSON.stringify(items)} (extension: ${t}; app ${app}; new files ${JSON.stringify(fresh)}): hand-off did not erase them`,
+      );
+    }
 
     const zone = fs.readFileSync(`${downloaded}:Zone.Identifier`, "utf8");
     if (!zone.includes("ZoneId=3")) throw new Error(`no Mark-of-the-Web: ${JSON.stringify(zone)}`);
