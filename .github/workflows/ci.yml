@@ -27,7 +27,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # One test at a time: the 2-core runner is too small for many download tests at once (timing asserts).
+      - run: cargo test --workspace -- --test-threads=1
 
   app:
     runs-on: windows-latest
@@ -84,7 +85,7 @@ jobs:
           node-version: 24
       # Floors = coverage when CI was added (Rust lines 83 %). Raise as tests grow; never lower.
       # The ramp-speed test is timing-bound: instrumented code on a 2-core runner ramps slower. The rust job runs it.
-      - run: cargo llvm-cov --workspace --fail-under-lines 83 --lcov --output-path rust-lcov.info -- --skip ramps_close_to_max_on_open_server
+      - run: cargo llvm-cov --workspace --fail-under-lines 83 --lcov --output-path rust-lcov.info -- --test-threads=1 --skip ramps_close_to_max_on_open_server
       - run: pnpm --dir app install --frozen-lockfile
       - run: pnpm --dir app coverage
       - run: pnpm --dir extension install --frozen-lockfile

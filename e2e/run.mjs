@@ -165,7 +165,8 @@ async function main() {
       );
     }
 
-    const zone = fs.readFileSync(`${downloaded}:Zone.Identifier`, "utf8");
+    // The app moves the finished file into place, then writes the mark: allow a moment between the two.
+    const zone = await waitFor("Mark-of-the-Web", 10000, async () => fs.readFileSync(`${downloaded}:Zone.Identifier`, "utf8"));
     if (!zone.includes("ZoneId=3")) throw new Error(`no Mark-of-the-Web: ${JSON.stringify(zone)}`);
     ext.close();
     log("ok: cold start, hand-off, browser entry erased, Mark-of-the-Web present");
