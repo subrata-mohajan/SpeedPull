@@ -74,7 +74,8 @@ async fn unknown_size_single_stream() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_limited_server_finishes() {
-    let addr = spawn(Config { size: 16 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
+    let addr =
+        spawn(Config { size: 16 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
     let dir = tmp("limited");
     let r = run(opts(format!("http://{addr}/file"), &dir)).await.unwrap();
     assert_file_ok(&dir.join("out.bin"), 16 * MIB);
@@ -135,7 +136,8 @@ async fn ramps_close_to_max_on_open_server() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn host_memory_is_per_port() {
-    let limited = spawn(Config { size: 8 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
+    let limited =
+        spawn(Config { size: 8 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
     let dir = tmp("hostport");
     run(opts(format!("http://{limited}/file"), &dir)).await.unwrap();
     let store = speedpull_core::store::Store::open(&dir.join("state.db")).unwrap();
@@ -226,7 +228,8 @@ async fn partial_data_lives_in_part_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn doctor_reports_connection_limit() {
     use speedpull_core::doctor::Verdict;
-    let addr = spawn(Config { size: 16 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
+    let addr =
+        spawn(Config { size: 16 * MIB, per_conn_bps: Some(4 * MIB), max_conns: Some(2), ..Config::default() }).await;
     let dir = tmp("doctor");
     let (tx, mut rx) = mpsc::channel::<Progress>(256);
     let seen = tokio::spawn(async move {

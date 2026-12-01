@@ -49,7 +49,8 @@ async fn run(o: Options) -> speedpull_core::engine::Report {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn uses_every_source() {
-    let (addr, peers) = spawn_recording(Config { size: 32 * MIB, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
+    let (addr, peers) =
+        spawn_recording(Config { size: 32 * MIB, per_conn_bps: Some(2 * MIB), ..Config::default() }).await;
     let dir = tmp("every");
     let r = run(opts(format!("http://{addr}/file"), &dir, vec![src("127.0.0.1"), src("127.0.0.2")])).await;
     assert_file_ok(&dir.join("out.bin"), 32 * MIB);
@@ -82,7 +83,12 @@ async fn single_default_source_unchanged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn source_dying_midway_is_dropped() {
     let dead: IpAddr = "127.0.0.2".parse().unwrap();
-    let cfg = Config { size: 32 * MIB, per_conn_bps: Some(2 * MIB), dead_peer_after: Some((dead, 4 * MIB)), ..Config::default() };
+    let cfg = Config {
+        size: 32 * MIB,
+        per_conn_bps: Some(2 * MIB),
+        dead_peer_after: Some((dead, 4 * MIB)),
+        ..Config::default()
+    };
     let (addr, _) = spawn_recording(cfg).await;
     let dir = tmp("dying");
     run(opts(format!("http://{addr}/file"), &dir, vec![src("127.0.0.1"), src("127.0.0.2")])).await;

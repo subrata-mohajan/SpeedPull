@@ -1,7 +1,7 @@
 //! One task owns the output file and writes every chunk at its offset.
 
-use std::fs::OpenOptions;
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,10 @@ pub type Written = Arc<Mutex<HashMap<usize, u64>>>;
 /// Opens `path` without truncating (so a resume keeps its bytes), preallocates `size` when known,
 /// and writes chunks until every sender is dropped, then syncs to disk.
 #[allow(clippy::type_complexity)]
-pub fn spawn_writer(path: &Path, size: Option<u64>) -> Result<(mpsc::Sender<Chunk>, JoinHandle<Result<(), Error>>, Written), Error> {
+pub fn spawn_writer(
+    path: &Path,
+    size: Option<u64>,
+) -> Result<(mpsc::Sender<Chunk>, JoinHandle<Result<(), Error>>, Written), Error> {
     let mut file = OpenOptions::new().create(true).write(true).truncate(false).open(path)?;
     if let Some(size) = size {
         file.set_len(size)?;

@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../../target/release/speedpull-host.exe": "speedpull-host.exe"
+    }
+  }
+}

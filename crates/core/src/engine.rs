@@ -64,7 +64,6 @@ pub struct Options {
     pub headers: Vec<(String, String)>,
 }
 
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetProgress {
     pub id: String,
@@ -192,9 +191,17 @@ fn backoff(base: Duration, attempt: u32) -> Duration {
 }
 
 /// One plain GET to the end; used when the server can't do ranges or the size is unknown. No resume.
-async fn single_stream(opts: &Options, net: &Net, url: &str, extra: &HeaderMap, progress: &mpsc::Sender<Progress>) -> Result<Report, Error> {
+async fn single_stream(
+    opts: &Options,
+    net: &Net,
+    url: &str,
+    extra: &HeaderMap,
+    progress: &mpsc::Sender<Progress>,
+) -> Result<Report, Error> {
     let began = Instant::now();
-    let r = timeout(opts.stall, net.client.get(url).headers(extra.clone()).send()).await.map_err(|_| Error::Net("no response".into()))??;
+    let r = timeout(opts.stall, net.client.get(url).headers(extra.clone()).send())
+        .await
+        .map_err(|_| Error::Net("no response".into()))??;
     if !r.status().is_success() {
         return Err(Error::Http(r.status().as_u16()));
     }
@@ -223,7 +230,14 @@ async fn single_stream(opts: &Options, net: &Net, url: &str, extra: &HeaderMap, 
         if last_report.elapsed() >= opts.tick {
             let bps = done as f64 / began.elapsed().as_secs_f64();
             let per_network = vec![NetProgress { id: net.id.clone(), conns: 1, bps }];
-            let _ = progress.try_send(Progress { done, total: size, conns: 1, bps, per_network, doctor: Verdict::FullSpeed });
+            let _ = progress.try_send(Progress {
+                done,
+                total: size,
+                conns: 1,
+                bps,
+                per_network,
+                doctor: Verdict::FullSpeed,
+            });
             last_report = Instant::now();
         }
     };
@@ -245,10 +259,25 @@ enum Seg {
 }
 
 enum Ev {
-    Started { src: usize },
-    Done { idx: usize, src: usize, started: bool },
-    Rejected { idx: usize, src: usize, code: u16 },
-    Failed { idx: usize, src: usize, started: bool, err: Error },
+    Started {
+        src: usize,
+    },
+    Done {
+        idx: usize,
+        src: usize,
+        started: bool,
+    },
+    Rejected {
+        idx: usize,
+        src: usize,
+        code: u16,
+    },
+    Failed {
+        idx: usize,
+        src: usize,
+        started: bool,
+        err: Error,
+    },
     /// A range request got the whole file (200): ranges no longer honoured or the file changed (If-Range).
     RangeIgnored,
 }
@@ -346,7 +375,17 @@ async fn segmented(
         .map(|n| {
             let maxes = store.as_ref().and_then(|s| s.net_max(&n.id).ok()).unwrap_or_default();
             let known_max = (maxes.len() >= 2).then(|| maxes.iter().map(|(_, b)| *b).fold(0.0, f64::max));
-            SrcState { active: 0, streaming: 0, fails_before_data: 0, dropped: false, bytes: Arc::default(), last_bytes: 0, bps: 0.0, best_bps: 0.0, known_max }
+            SrcState {
+                active: 0,
+                streaming: 0,
+                fails_before_data: 0,
+                dropped: false,
+                bytes: Arc::default(),
+                last_bytes: 0,
+                bps: 0.0,
+                best_bps: 0.0,
+                known_max,
+            }
         })
         .collect();
     let mut queue_full_since: Option<Instant> = None;
@@ -499,7 +538,11 @@ async fn segmented(
             let per_network = nets
                 .iter()
                 .zip(&states)
-                .map(|(n, s)| NetProgress { id: n.id.clone(), conns: 0, bps: s.bytes.load(Ordering::Relaxed) as f64 / secs.max(0.001) })
+                .map(|(n, s)| NetProgress {
+                    id: n.id.clone(),
+                    conns: 0,
+                    bps: s.bytes.load(Ordering::Relaxed) as f64 / secs.max(0.001),
+                })
                 .collect();
             Ok(Seg::Finished(Report { bytes: size - resumed, secs, peak_conns: peak, rejects, per_network, path }))
         }
@@ -609,7 +652,8 @@ async fn fetch(
     if seg.remaining() == 0 {
         return Ok(());
     }
-    let mut req = f.client.get(&f.url).headers(f.headers.clone()).header(RANGE, format!("bytes={}-{}", seg.pos, seg.end - 1));
+    let mut req =
+        f.client.get(&f.url).headers(f.headers.clone()).header(RANGE, format!("bytes={}-{}", seg.pos, seg.end - 1));
     if let Some(v) = &f.validator {
         req = req.header(IF_RANGE, v); // a changed file answers 200 instead of mixing versions
     }

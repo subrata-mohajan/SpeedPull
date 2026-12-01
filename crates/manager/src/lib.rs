@@ -17,8 +17,8 @@ use speedpull_core::engine::{download, Options, Progress, Source};
 use speedpull_core::naming::free_path_with;
 use speedpull_core::netif::list_networks;
 use speedpull_core::probe::check_link;
-use speedpull_core::Error;
 use speedpull_core::store::Store;
+use speedpull_core::Error;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -174,7 +174,11 @@ fn sources_for(url: &str, s: &Settings) -> Vec<Source> {
         .filter(|n| !s.networks_off.contains(&n.id) && (!n.metered || s.metered_on.contains(&n.id)))
         .map(|n| Source { id: n.id, local_ip: Some(n.local_ip) })
         .collect();
-    if nets.len() > 1 { nets } else { Vec::new() }
+    if nets.len() > 1 {
+        nets
+    } else {
+        Vec::new()
+    }
 }
 
 impl Manager {
@@ -240,7 +244,8 @@ impl Manager {
                 .filter(|i| i.status != Status::Done)
                 .flat_map(|i| [lower(&i.path), lower(&part_of(&i.path))])
                 .collect();
-            let path = free_path_with(&folder, &name, |p| listed.contains(&lower(p)) || listed.contains(&lower(&part_of(p))));
+            let path =
+                free_path_with(&folder, &name, |p| listed.contains(&lower(p)) || listed.contains(&lower(&part_of(p))));
             let id = self.inner.history.add(url, &path).map_err(|e| Error::Io(e.to_string()))?;
             if !req.headers.is_empty() {
                 self.inner.headers.lock().unwrap().insert(id, req.headers.clone());
@@ -399,7 +404,13 @@ fn schedule(inner: &Arc<Inner>) {
     }
 }
 
-async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent: Arc<Mutex<Intent>>, done: watch::Sender<bool>) {
+async fn run_item(
+    inner: Arc<Inner>,
+    it: Item,
+    cancel: CancellationToken,
+    intent: Arc<Mutex<Intent>>,
+    done: watch::Sender<bool>,
+) {
     let s = inner.settings.lock().unwrap().clone();
     let opts_headers = inner.headers.lock().unwrap().get(&it.id).cloned().unwrap_or_default();
     let opts = Options {
@@ -421,8 +432,18 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
         while let Some(p) = prx.recv().await {
             let Some(inner) = weak.upgrade() else { break };
             let (doctor, line_percent) = doctor_code(p.doctor);
-            let per_network = p.per_network.into_iter().map(|n| NetInfo { id: n.id, conns: n.conns, bps: n.bps }).collect();
-            let ip = ItemProgress { id, done: p.done, total: p.total, bps: p.bps, conns: p.conns, per_network, doctor, line_percent };
+            let per_network =
+                p.per_network.into_iter().map(|n| NetInfo { id: n.id, conns: n.conns, bps: n.bps }).collect();
+            let ip = ItemProgress {
+                id,
+                done: p.done,
+                total: p.total,
+                bps: p.bps,
+                conns: p.conns,
+                per_network,
+                doctor,
+                line_percent,
+            };
             inner.progress.lock().unwrap().insert(id, ip);
         }
     });
@@ -439,7 +460,8 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
                 inner.history.set_size(it.id, m.len());
             }
             // Before Done, so the file is never shown openable without the mark.
-            let referrer = opts_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")).map(|(_, v)| v.as_str());
+            let referrer =
+                opts_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")).map(|(_, v)| v.as_str());
             if let Err(e) = speedpull_core::motw::mark(&r.path, &it.url, referrer) {
                 eprintln!("speedpull: no Mark-of-the-Web on {}: {e}", r.path.display());
             }

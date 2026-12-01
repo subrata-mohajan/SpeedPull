@@ -116,7 +116,9 @@ async fn ask(pipe: &str, msg: &Value) -> Result<Value, HostError> {
     let mut client = ClientOptions::new().open(pipe)?;
     // Another user may have created this pipe name first: never hand them the request (it holds cookies).
     if !security::server_is_same_user(&client)? {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the SpeedPull pipe belongs to another user").into());
+        return Err(
+            io::Error::new(io::ErrorKind::PermissionDenied, "the SpeedPull pipe belongs to another user").into()
+        );
     }
     write_frame(&mut client, msg).await?;
     read_frame(&mut client).await
@@ -125,8 +127,9 @@ async fn ask(pipe: &str, msg: &Value) -> Result<Value, HostError> {
 async fn ask_until(pipe: &str, msg: &Value, deadline: tokio::time::Instant) -> Result<Value, HostError> {
     loop {
         match ask(pipe, msg).await {
-            Err(HostError::Io(e)) if tokio::time::Instant::now() < deadline
-                && (e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(PIPE_BUSY)) =>
+            Err(HostError::Io(e))
+                if tokio::time::Instant::now() < deadline
+                    && (e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(PIPE_BUSY)) =>
             {
                 tokio::time::sleep(RETRY).await;
             }

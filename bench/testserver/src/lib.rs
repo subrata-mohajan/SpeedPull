@@ -108,7 +108,15 @@ pub fn router(cfg: Config) -> Router {
 }
 
 fn router_shared(cfg: Arc<RwLock<Config>>, peers: Arc<Mutex<HashSet<IpAddr>>>, seen: Arc<Mutex<Vec<Seen>>>) -> Router {
-    let state = AppState { cfg, open: Arc::default(), requests: Arc::default(), stalled: Arc::default(), peers, sent_to_dead: Arc::default(), seen };
+    let state = AppState {
+        cfg,
+        open: Arc::default(),
+        requests: Arc::default(),
+        stalled: Arc::default(),
+        peers,
+        sent_to_dead: Arc::default(),
+        seen,
+    };
     Router::new().route("/file", get(serve_file)).with_state(state)
 }
 
@@ -141,7 +149,9 @@ pub async fn spawn_spy(cfg: Config) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
 }
 
 #[allow(clippy::type_complexity)]
-async fn spawn_full(cfg: Config) -> (SocketAddr, Arc<RwLock<Config>>, Arc<Mutex<HashSet<IpAddr>>>, Arc<Mutex<Vec<Seen>>>) {
+async fn spawn_full(
+    cfg: Config,
+) -> (SocketAddr, Arc<RwLock<Config>>, Arc<Mutex<HashSet<IpAddr>>>, Arc<Mutex<Vec<Seen>>>) {
     // 0.0.0.0 so clients bound to 127.0.0.2 etc. can reach it; tests still use 127.0.0.1 in the URL.
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -168,7 +178,11 @@ fn status(code: StatusCode, msg: &'static str) -> Response<Body> {
     r
 }
 
-async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response<Body> {
+async fn serve_file(
+    State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response<Body> {
     st.peers.lock().unwrap().insert(peer.ip());
     let cfg = st.cfg.read().unwrap().clone();
     let nth = st.requests.fetch_add(1, Ordering::SeqCst);
@@ -181,7 +195,11 @@ async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<S
         return status(StatusCode::from_u16(code).unwrap(), "fault mode");
     }
     let text = |n: header::HeaderName| headers.get(n).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
-    st.seen.lock().unwrap().push(Seen { cookie: text(header::COOKIE), referer: text(header::REFERER), user_agent: text(header::USER_AGENT) });
+    st.seen.lock().unwrap().push(Seen {
+        cookie: text(header::COOKIE),
+        referer: text(header::REFERER),
+        user_agent: text(header::USER_AGENT),
+    });
     if let Some(to) = &cfg.redirect_to {
         let mut r = status(StatusCode::FOUND, "moved");
         r.headers_mut().insert(header::LOCATION, HeaderValue::from_str(to).unwrap());
@@ -247,7 +265,8 @@ async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<S
     let h = r.headers_mut();
     h.insert(header::ETAG, HeaderValue::from_str(&etag_q).unwrap());
     if let Some(cd) = &cfg.content_disposition {
-        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_bytes(cd.as_bytes()).unwrap()); // raw UTF-8 allowed
+        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_bytes(cd.as_bytes()).unwrap());
+        // raw UTF-8 allowed
     }
     if cfg.ranges {
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -256,10 +275,7 @@ async fn serve_file(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<S
         h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     }
     if range.is_some() {
-        h.insert(
-            header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{end}/{}", cfg.size)).unwrap(),
-        );
+        h.insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{end}/{}", cfg.size)).unwrap());
         *r.status_mut() = StatusCode::PARTIAL_CONTENT;
     }
     r
