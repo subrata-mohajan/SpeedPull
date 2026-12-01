@@ -83,7 +83,8 @@ jobs:
         with:
           node-version: 24
       # Floors = coverage when CI was added (Rust lines 83 %). Raise as tests grow; never lower.
-      - run: cargo llvm-cov --workspace --fail-under-lines 83 --lcov --output-path rust-lcov.info
+      # The ramp-speed test is timing-bound: instrumented code on a 2-core runner ramps slower. The rust job runs it.
+      - run: cargo llvm-cov --workspace --fail-under-lines 83 --lcov --output-path rust-lcov.info -- --skip ramps_close_to_max_on_open_server
       - run: pnpm --dir app install --frozen-lockfile
       - run: pnpm --dir app coverage
       - run: pnpm --dir extension install --frozen-lockfile
@@ -128,8 +129,16 @@ jobs:
         shell: pwsh
         run: |
           $v = "8.30.1"
-          Invoke-WebRequest "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_windows_x64.zip" -OutFile gitleaks.zip
-          Expand-Archive gitleaks.zip -DestinationPath "$env:RUNNER_TEMP\gitleaks"
+          $base = "https://github.com/gitleaks/gitleaks/releases/download/v$v"
+          $zip = "gitleaks_${v}_windows_x64.zip"
+          # GitHub's download servers fail now and then: retry before giving up.
+          foreach ($f in @($zip, "gitleaks_${v}_checksums.txt")) {
+            Invoke-WebRequest "$base/$f" -OutFile $f -MaximumRetryCount 4 -RetryIntervalSec 10
+          }
+          $want = ((Get-Content "gitleaks_${v}_checksums.txt") -match [regex]::Escape($zip) -split '\s+')[0]
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($got -ne $want) { throw "gitleaks checksum mismatch: $got vs $want" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\gitleaks"
           & "$env:RUNNER_TEMP\gitleaks\gitleaks.exe" git --no-banner --redact
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: taiki-e/install-action@v2
