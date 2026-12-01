@@ -97,6 +97,26 @@ jobs:
             app/coverage/lcov.info
             extension/coverage/lcov.info
 
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cargo build -p testserver -p speedpull-app -p speedpull-host
+      - run: pnpm --dir extension install --frozen-lockfile
+      - run: pnpm --dir extension build
+      # Edge headless + extension → host → app (cold start) → file done, browser copy erased, Mark-of-the-Web.
+      - run: node e2e/run.mjs
+        timeout-minutes: 5
+
   security:
     runs-on: windows-latest
     timeout-minutes: 15
