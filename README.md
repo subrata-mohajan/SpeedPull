@@ -1,5 +1,7 @@
 # SpeedPull
 
+[![CI](https://github.com/subrata-mohajan/SpeedPull/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/subrata-mohajan/SpeedPull/actions/workflows/ci.yml)
+
 Free, open-source Windows download manager that tunes itself per server to reach your line's real speed — and tells you why when it can't.
 
 Status: planning. No code yet.
