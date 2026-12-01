@@ -26,10 +26,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # The installer ships the native host next to the app (tauri.conf.json bundle.resources).
+      # The installer ships the native host next to the app (src-tauri/tauri.bundle.json).
       - run: cargo build --release -p speedpull-host
       - run: pnpm --dir app install --frozen-lockfile
-      - run: pnpm --dir app tauri build
+      # Release-only config: tauri-build checks resources on every build, debug ones too.
+      - run: pnpm --dir app tauri build --config src-tauri/tauri.bundle.json
       - run: pnpm --dir extension install --frozen-lockfile
       - run: pnpm --dir extension build
       - name: Collect files

@@ -101,7 +101,7 @@ async function main() {
     fs.mkdirSync(DOWNLOADS, { recursive: true });
     const before = new Set(fs.readdirSync(DOWNLOADS));
 
-    procs.push(spawn(path.join(BIN, "testserver.exe"), ["--size", "50M", "--port", String(SERVER_PORT)], { stdio: "ignore" }));
+    procs.push(spawn(path.join(BIN, "testserver.exe"), ["--size", "50M", "--per-conn", "5M", "--port", String(SERVER_PORT)], { stdio: "ignore" }));
     await waitFor("test server", 15000, async () => (await fetch(`http://127.0.0.1:${SERVER_PORT}/file`, { method: "HEAD" })).ok);
 
     // First start registers the native host for Edge; then close the app so the real test is a cold start.
