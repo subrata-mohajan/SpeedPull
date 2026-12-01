@@ -60,7 +60,13 @@ fn main() {
     let reply = match read_message(&mut stdin) {
         Ok(msg) => {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-            rt.block_on(forward(&msg, &pipe_name(), &launch_app))
+            // Under the extension's 30 s wait (cold start 10 s + link check 8 s fit), so the browser never
+            // resumes a download the app has taken.
+            rt.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(25), forward(&msg, &pipe_name(), &launch_app))
+                    .await
+                    .unwrap_or_else(|_| json!({ "ok": false, "error": "SpeedPull did not answer in time" }))
+            })
         }
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     };

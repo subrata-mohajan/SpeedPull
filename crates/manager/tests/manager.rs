@@ -331,6 +331,39 @@ async fn same_link_twice_within_30s_added_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn same_link_after_remove_or_cancel_is_added_again() {
+    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), ..Config::default() }).await;
+    let dir = tmp("dedupe-dead");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let url = format!("http://{addr}/file");
+    let h = [("Referer", "https://x/page")];
+    let a = m.add_with(req(url.clone(), &h, None)).await.unwrap();
+    m.remove(a).await;
+    let b = m.add_with(req(url.clone(), &h, None)).await.unwrap();
+    assert_ne!(a, b, "a removed item must not swallow the new add");
+    m.cancel(b).await;
+    wait_for(&m, b, Status::Failed("cancelled".into()), 10).await;
+    let c = m.add_with(req(url, &h, None)).await.unwrap();
+    assert_ne!(b, c, "a cancelled item must not swallow the new add");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_file_gets_mark_of_the_web() {
+    let addr = spawn(Config { size: MIB, ..Config::default() }).await;
+    let dir = tmp("motw");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let url = format!("http://user:pw@{addr}/file");
+    let id = m.add_with(req(url, &[("Referer", "https://x/page")], Some("setup.exe"))).await.unwrap();
+    wait_for(&m, id, Status::Done, 20).await;
+    let mut ads = item(&m, id).path.into_os_string();
+    ads.push(":Zone.Identifier");
+    let zone = std::fs::read_to_string(&ads).expect("Zone.Identifier stream");
+    assert!(zone.starts_with("[ZoneTransfer]\r\nZoneId=3\r\n"), "{zone}");
+    assert!(zone.contains("ReferrerUrl=https://x/page\r\n"), "{zone}");
+    assert!(zone.contains(&format!("HostUrl=http://{addr}/file\r\n")), "user:pw must not be kept: {zone}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn name_hint_used_when_no_content_disposition() {
     let addr = spawn(Config { size: MIB, ..Config::default() }).await;
     let dir = tmp("hint");

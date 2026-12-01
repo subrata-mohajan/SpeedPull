@@ -3,6 +3,7 @@
 pub mod doctor;
 pub mod engine;
 pub mod error;
+pub mod motw;
 pub mod naming;
 pub mod netif;
 pub mod probe;

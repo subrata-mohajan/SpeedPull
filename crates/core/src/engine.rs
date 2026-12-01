@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_RANGE, IF_RANGE, RANGE};
+use reqwest::header::{HeaderMap, CONTENT_RANGE, IF_RANGE, RANGE};
 use reqwest::StatusCode;
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::doctor::{diagnose, DoctorInput, Verdict};
-use crate::probe::probe;
+use crate::probe::{header_map, probe};
 use crate::segments::{Segment, Segments, MIN_SPLIT};
 use crate::store::{Job, Store};
 use crate::tuner::Tuner;
@@ -64,15 +64,6 @@ pub struct Options {
     pub headers: Vec<(String, String)>,
 }
 
-fn header_map(pairs: &[(String, String)]) -> Result<HeaderMap, Error> {
-    let mut m = HeaderMap::new();
-    for (k, v) in pairs {
-        let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| Error::Net(format!("bad header name {k}")))?;
-        let value = HeaderValue::from_str(v).map_err(|_| Error::Net(format!("bad header value for {k}")))?;
-        m.insert(name, value);
-    }
-    Ok(m)
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetProgress {

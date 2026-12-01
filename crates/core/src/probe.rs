@@ -59,15 +59,22 @@ pub async fn suggest_name(url: &str) -> String {
     }
 }
 
+/// The one header rule for the probe and the download, so a link the probe accepts never fails later.
+/// Values go in as raw bytes: browsers send non-ASCII cookie values as UTF-8. Control characters are refused.
+pub(crate) fn header_map(pairs: &[(String, String)]) -> Result<reqwest::header::HeaderMap, Error> {
+    let mut m = reqwest::header::HeaderMap::new();
+    for (k, v) in pairs {
+        let name = reqwest::header::HeaderName::from_bytes(k.as_bytes()).map_err(|_| Error::Net(format!("bad header name {k}")))?;
+        let value = reqwest::header::HeaderValue::from_bytes(v.as_bytes()).map_err(|_| Error::Net(format!("bad header value for {k}")))?;
+        m.insert(name, value);
+    }
+    Ok(m)
+}
+
 /// Checks that the link really gives the file (with the browser's headers) and picks its name:
 /// Content-Disposition, then the browser's suggested name, then the final URL, then the URL.
 pub async fn check_link(url: &str, headers: &[(String, String)], name_hint: Option<&str>) -> Result<(String, ProbeInfo), Error> {
-    let mut map = reqwest::header::HeaderMap::new();
-    for (k, v) in headers {
-        if let (Ok(n), Ok(v)) = (reqwest::header::HeaderName::from_bytes(k.as_bytes()), reqwest::header::HeaderValue::from_str(v)) {
-            map.insert(n, v);
-        }
-    }
+    let map = header_map(headers)?;
     let client = reqwest::Client::builder()
         .user_agent(concat!("SpeedPull/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(8))
@@ -81,4 +88,25 @@ pub async fn check_link(url: &str, headers: &[(String, String)], name_hint: Opti
         (None, None) => crate::naming::file_name(None, &info.final_url, url),
     };
     Ok((name, info))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_map;
+
+    fn pair(k: &str, v: &str) -> Vec<(String, String)> {
+        vec![(k.into(), v.into())]
+    }
+
+    #[test]
+    fn non_ascii_cookie_is_kept_as_utf8() {
+        let m = header_map(&pair("Cookie", "name=Ünïcode")).unwrap();
+        assert_eq!(m["cookie"].as_bytes(), "name=Ünïcode".as_bytes());
+    }
+
+    #[test]
+    fn control_characters_are_refused() {
+        assert!(header_map(&pair("Cookie", "a=1\r\nX-Evil: 1")).is_err());
+        assert!(header_map(&pair("Bad Name", "1")).is_err());
+    }
 }

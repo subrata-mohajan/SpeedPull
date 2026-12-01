@@ -79,3 +79,35 @@ async fn add_starts_app_when_pipe_missing() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(launched.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_survives_silent_and_broken_clients() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::windows::named_pipe::ClientOptions;
+    let pipe = test_pipe("survive");
+    tokio::spawn(serve(pipe.clone(), echo()));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // One client connects and says nothing, one leaves at once, one sends half a frame and leaves.
+    let open = || async {
+        loop {
+            match ClientOptions::new().open(&pipe) {
+                Ok(c) => return c,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await, // next instance not up yet
+            }
+        }
+    };
+    let _silent = open().await;
+    drop(open().await);
+    let mut half = open().await;
+    half.write_all(&[200, 0]).await.unwrap();
+    drop(half);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let reply = forward(&json!({"type": "ping"}), &pipe, &|| Ok(())).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn pipe_name_is_per_user_sid() {
+    let name = speedpull_host::pipe_name();
+    assert!(name.starts_with(r"\\.\pipe\speedpull-S-1-5-"), "{name}");
+}

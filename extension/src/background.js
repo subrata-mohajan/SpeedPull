@@ -4,7 +4,7 @@ import { buildAddMessage, shouldCapture } from "./capture.js";
 
 const HOST = "io.github.subratamohajan.speedpull";
 const DEFAULTS = { enabled: true, minBytes: 5 * 1024 * 1024, exclude: [] };
-const REPLY_TIMEOUT_MS = 20000; // the host may need up to 10 s to start the app
+const REPLY_TIMEOUT_MS = 30000; // longer than the host's own 25 s limit, so we never resume a download the app took
 const IS_FIREFOX = typeof browser !== "undefined";
 
 async function getSettings() {
@@ -67,7 +67,10 @@ chrome.downloads.onCreated.addListener(async (item) => {
     return; // already finished or failed: leave it alone
   }
   const url = item.finalUrl || item.url;
-  const taken = await handOff({ url, referrer: item.referrer, storeId: item.cookieStoreId, filename: item.filename });
+  // Chrome often picks the file name after onCreated: read it again now that the item is paused.
+  const now = (await chrome.downloads.search({ id: item.id }).catch(() => []))[0];
+  const filename = now?.filename || item.filename;
+  const taken = await handOff({ url, referrer: item.referrer, storeId: item.cookieStoreId, filename });
   if (taken) {
     await chrome.downloads.cancel(item.id).catch(() => {});
     await chrome.downloads.erase({ id: item.id }).catch(() => {});
@@ -83,6 +86,10 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.srcUrl;
   if (!url || !/^https?:\/\//i.test(url)) return;
+  if (tab?.incognito) {
+    setBadge("!", "private windows are not sent to SpeedPull"); // their cookies and links stay in the browser
+    return;
+  }
   const taken = await handOff({ url, referrer: info.pageUrl, storeId: await storeForTab(tab) });
   if (!taken) chrome.downloads.download({ url }); // started by us, so the capture rule skips it
 });

@@ -12,11 +12,15 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
 
+mod security;
+
 /// Chrome's limit for host → extension messages; we use it both ways.
 pub const MAX_MESSAGE: usize = 1 << 20;
 /// How long a cold-started app gets to open its pipe.
 const START_WAIT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_millis(250);
+/// How long the app waits for a connected client to send its request.
+const READ_WAIT: Duration = Duration::from_secs(5);
 /// Windows: ERROR_PIPE_BUSY.
 const PIPE_BUSY: i32 = 231;
 
@@ -91,14 +95,16 @@ pub async fn write_frame(w: &mut (impl AsyncWrite + Unpin), v: &Value) -> io::Re
     w.flush().await
 }
 
-/// `\\.\pipe\speedpull-<user>`: one pipe per Windows user. The pipe's ACL (current user only) is the real
-/// protection; the name only keeps users apart.
+/// `\\.\pipe\speedpull-<user SID>`: one pipe per Windows user (a SID, unlike a user name, never repeats
+/// across domains). The real protection is in `security`: owner-only ACL and the server's user check.
 pub fn pipe_name() -> String {
-    let user: String = std::env::var("USERNAME")
-        .unwrap_or_default()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
-        .collect();
+    let user = security::current_user_sid().unwrap_or_else(|_| {
+        std::env::var("USERNAME")
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+            .collect()
+    });
     format!(r"\\.\pipe\speedpull-{user}")
 }
 
@@ -108,6 +114,10 @@ fn err(msg: &str) -> Value {
 
 async fn ask(pipe: &str, msg: &Value) -> Result<Value, HostError> {
     let mut client = ClientOptions::new().open(pipe)?;
+    // Another user may have created this pipe name first: never hand them the request (it holds cookies).
+    if !security::server_is_same_user(&client)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the SpeedPull pipe belongs to another user").into());
+    }
     write_frame(&mut client, msg).await?;
     read_frame(&mut client).await
 }
@@ -156,17 +166,41 @@ pub type Handler = Arc<dyn Fn(Value) -> Pin<Box<dyn Future<Output = Value> + Sen
 
 /// App side: answers framed requests on `name` forever, one task per client.
 pub async fn serve(name: String, handler: Handler) -> io::Result<()> {
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name)?;
+    let sa = security::OwnerOnly::new(&security::current_user_sid()?)?;
+    let create = |first: bool| {
+        // SAFETY: `sa` outlives every instance created here (it lives as long as this future).
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(&name, sa.as_ptr())
+        }
+    };
+    let mut server = create(true)?;
     loop {
-        server.connect().await?;
+        let connected = server.connect().await;
         let mut client = server;
-        // Next instance first, so a new client never finds the pipe missing.
-        server = ServerOptions::new().reject_remote_clients(true).create(&name)?;
+        // Next instance first, so a new client never finds the pipe missing. One bad client must not end
+        // the server: keep trying.
+        server = loop {
+            match create(false) {
+                Ok(s) => break s,
+                Err(e) => {
+                    eprintln!("speedpull pipe: {e}");
+                    tokio::time::sleep(RETRY).await;
+                }
+            }
+        };
+        if connected.is_err() {
+            continue; // the client left before we picked it up
+        }
         let h = handler.clone();
         tokio::spawn(async move {
-            let reply = match read_frame(&mut client).await {
-                Ok(v) => h(v).await,
-                Err(e) => err(&e.to_string()),
+            // A client that never sends must not hold its task forever.
+            let reply = match tokio::time::timeout(READ_WAIT, read_frame(&mut client)).await {
+                Ok(Ok(v)) => h(v).await,
+                Ok(Err(e)) => err(&e.to_string()),
+                Err(_) => return,
             };
             let _ = write_frame(&mut client, &reply).await;
         });

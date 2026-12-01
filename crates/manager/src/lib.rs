@@ -254,10 +254,21 @@ impl Manager {
         Ok(id)
     }
 
+    /// A twin only counts while it can still give the file: a removed, failed or cancelled one must not
+    /// swallow the new add (the browser would erase its copy and nothing would download).
     fn recent_id(&self, url: &str, referrer: &Option<String>) -> Option<i64> {
-        let mut recent = self.inner.recent.lock().unwrap();
-        recent.retain(|(_, _, t, _)| t.elapsed() < DEDUPE);
-        recent.iter().find(|(u, r, _, _)| u == url && r == referrer).map(|(_, _, _, id)| *id)
+        let id = {
+            let mut recent = self.inner.recent.lock().unwrap();
+            recent.retain(|(_, _, t, _)| t.elapsed() < DEDUPE);
+            recent.iter().find(|(u, r, _, _)| u == url && r == referrer).map(|(_, _, _, id)| *id)?
+        };
+        match self.status(id) {
+            Some(Status::Failed(_)) | None => {
+                self.inner.recent.lock().unwrap().retain(|(_, _, _, i)| *i != id);
+                None
+            }
+            Some(_) => Some(id),
+        }
     }
 
     pub async fn pause(&self, id: i64) {
@@ -323,6 +334,7 @@ impl Manager {
             wait_done(rx).await;
             self.inner.history.remove(id);
         }
+        self.inner.headers.lock().unwrap().remove(&id); // cookies of a removed item are not kept
     }
 
     pub fn list(&self) -> Vec<Item> {
@@ -389,6 +401,7 @@ fn schedule(inner: &Arc<Inner>) {
 
 async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent: Arc<Mutex<Intent>>, done: watch::Sender<bool>) {
     let s = inner.settings.lock().unwrap().clone();
+    let opts_headers = inner.headers.lock().unwrap().get(&it.id).cloned().unwrap_or_default();
     let opts = Options {
         url: it.url.clone(),
         path: it.path.clone(),
@@ -399,7 +412,7 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
         stall: Duration::from_secs(30),
         retry_base: Duration::from_millis(500),
         sources: sources_for(&it.url, &s),
-        headers: inner.headers.lock().unwrap().get(&it.id).cloned().unwrap_or_default(),
+        headers: opts_headers.clone(),
     };
     let (ptx, mut prx) = mpsc::channel::<Progress>(16);
     let weak = Arc::downgrade(&inner);
@@ -424,6 +437,11 @@ async fn run_item(inner: Arc<Inner>, it: Item, cancel: CancellationToken, intent
             }
             if let Ok(m) = std::fs::metadata(&r.path) {
                 inner.history.set_size(it.id, m.len());
+            }
+            // Before Done, so the file is never shown openable without the mark.
+            let referrer = opts_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("referer")).map(|(_, v)| v.as_str());
+            if let Err(e) = speedpull_core::motw::mark(&r.path, &it.url, referrer) {
+                eprintln!("speedpull: no Mark-of-the-Web on {}: {e}", r.path.display());
             }
             Some(Status::Done)
         }
