@@ -51,7 +51,13 @@ mod tests {
     use super::*;
 
     fn base() -> DoctorInput {
-        DoctorInput { rejected: false, writer_queue_full_secs: 0.0, tuner_settled_flat: false, growth_stopped: false, networks: vec![(50.0, None)] }
+        DoctorInput {
+            rejected: false,
+            writer_queue_full_secs: 0.0,
+            tuner_settled_flat: false,
+            growth_stopped: false,
+            networks: vec![(50.0, None)],
+        }
     }
 
     #[test]
@@ -86,7 +92,12 @@ mod tests {
 
     #[test]
     fn server_speed_limit() {
-        let i = DoctorInput { tuner_settled_flat: true, growth_stopped: true, networks: vec![(20.0, Some(100.0))], ..base() };
+        let i = DoctorInput {
+            tuner_settled_flat: true,
+            growth_stopped: true,
+            networks: vec![(20.0, Some(100.0))],
+            ..base()
+        };
         assert_eq!(diagnose(&i), Verdict::ServerSpeedLimit);
     }
 

@@ -3,13 +3,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 mod messages;
 mod register;
 
 use serde::Serialize;
-use speedpull_core::netif::{list_networks as nets, NetKind};
+use speedpull_core::netif::{NetKind, list_networks as nets};
 use speedpull_manager::{Item, Manager, Settings, Snapshot};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -161,7 +161,11 @@ pub fn run() {
             let settings_path = data_dir("APPDATA").join("settings.json");
             let settings = Settings::load(&settings_path);
             let (tx, mut rx) = mpsc::channel::<Snapshot>(8);
-            let mgr = tauri::async_runtime::block_on(Manager::open(&data_dir("LOCALAPPDATA").join("state.db"), settings, tx))?;
+            let mgr = tauri::async_runtime::block_on(Manager::open(
+                &data_dir("LOCALAPPDATA").join("state.db"),
+                settings,
+                tx,
+            ))?;
             app.manage(AppState { mgr, settings_path });
 
             // The window starts hidden; started by the browser host (--background) it stays in the tray.
@@ -171,7 +175,8 @@ pub fn run() {
 
             // Browser extension hand-off: register the native host for this user, then answer on the pipe.
             if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from))
-                && let Err(e) = register::register_all(&data_dir("LOCALAPPDATA").join("host"), &dir.join("speedpull-host.exe"))
+                && let Err(e) =
+                    register::register_all(&data_dir("LOCALAPPDATA").join("host"), &dir.join("speedpull-host.exe"))
             {
                 eprintln!("native host registration failed: {e}");
             }
@@ -212,7 +217,11 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(s) = rx.recv().await {
-                    let tip = if s.items.is_empty() { "SpeedPull".to_string() } else { format!("SpeedPull — {:.1} MB/s", s.total_bps / 1e6) };
+                    let tip = if s.items.is_empty() {
+                        "SpeedPull".to_string()
+                    } else {
+                        format!("SpeedPull — {:.1} MB/s", s.total_bps / 1e6)
+                    };
                     let _ = tray.set_tooltip(Some(tip));
                     let _ = handle.emit("progress", &s);
                 }

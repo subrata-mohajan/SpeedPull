@@ -19,12 +19,8 @@ async fn serves_full_file() {
 #[tokio::test]
 async fn serves_range() {
     let addr = spawn(small(1000)).await;
-    let r = reqwest::Client::new()
-        .get(format!("http://{addr}/file"))
-        .header("Range", "bytes=10-19")
-        .send()
-        .await
-        .unwrap();
+    let r =
+        reqwest::Client::new().get(format!("http://{addr}/file")).header("Range", "bytes=10-19").send().await.unwrap();
     assert_eq!(r.status(), 206);
     assert_eq!(r.headers()["content-range"], "bytes 10-19/1000");
     let body = r.bytes().await.unwrap();
@@ -34,12 +30,8 @@ async fn serves_range() {
 #[tokio::test]
 async fn no_range_mode_ignores_range() {
     let addr = spawn(Config { size: 100, ranges: false, ..Config::default() }).await;
-    let r = reqwest::Client::new()
-        .get(format!("http://{addr}/file"))
-        .header("Range", "bytes=10-19")
-        .send()
-        .await
-        .unwrap();
+    let r =
+        reqwest::Client::new().get(format!("http://{addr}/file")).header("Range", "bytes=10-19").send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.bytes().await.unwrap().len(), 100);
 }
@@ -54,7 +46,8 @@ async fn no_length_mode_omits_content_length() {
 
 #[tokio::test]
 async fn rejects_over_limit() {
-    let addr = spawn(Config { size: 10 << 20, per_conn_bps: Some(100_000), max_conns: Some(1), ..Config::default() }).await;
+    let addr =
+        spawn(Config { size: 10 << 20, per_conn_bps: Some(100_000), max_conns: Some(1), ..Config::default() }).await;
     let url = format!("http://{addr}/file");
     let first = reqwest::get(&url).await.unwrap(); // body kept open
     assert_eq!(first.status(), 200);

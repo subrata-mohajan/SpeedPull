@@ -65,10 +65,7 @@ pub fn file_name(content_disposition: Option<&str>, final_url: &str, url: &str) 
 
 /// Replaces characters Windows forbids, trims trailing dots/spaces, guards reserved device names.
 pub fn windows_safe(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if c < ' ' || "<>:\"/\\|?*".contains(c) { '_' } else { c })
-        .collect();
+    let cleaned: String = name.chars().map(|c| if c < ' ' || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
     let cleaned = cleaned.trim_end_matches(['.', ' ']).trim_start().to_string();
     if cleaned.is_empty() {
         return "download.bin".into();

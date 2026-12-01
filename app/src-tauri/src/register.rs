@@ -12,9 +12,7 @@ use serde_json::json;
 /// Host manifests: Chromium browsers want `allowed_origins`, Firefox wants `allowed_extensions`.
 pub fn host_manifests(host_exe: &Path, chromium_ids: &[&str], firefox_id: &str) -> (String, String) {
     let path = host_exe.to_string_lossy();
-    let base = |key: &str, list: Vec<String>| {
-        json!({ "name": HOST_NAME, "description": "SpeedPull download hand-off", "path": path, "type": "stdio", key: list })
-    };
+    let base = |key: &str, list: Vec<String>| json!({ "name": HOST_NAME, "description": "SpeedPull download hand-off", "path": path, "type": "stdio", key: list });
     let chromium = base("allowed_origins", chromium_ids.iter().map(|id| format!("chrome-extension://{id}/")).collect());
     let firefox = base("allowed_extensions", vec![firefox_id.to_string()]);
     (serde_json::to_string_pretty(&chromium).unwrap(), serde_json::to_string_pretty(&firefox).unwrap())

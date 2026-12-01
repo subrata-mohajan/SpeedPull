@@ -111,7 +111,9 @@ impl History {
     /// Oldest first.
     pub fn list(&self) -> Vec<Item> {
         let db = self.db.lock().unwrap();
-        let Ok(mut q) = db.prepare("SELECT id, url, path, size, status, added_at, finished_at FROM downloads ORDER BY id") else {
+        let Ok(mut q) =
+            db.prepare("SELECT id, url, path, size, status, added_at, finished_at FROM downloads ORDER BY id")
+        else {
             return Vec::new();
         };
         q.query_map([], |r| {

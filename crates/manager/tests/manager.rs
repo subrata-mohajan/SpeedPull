@@ -155,7 +155,10 @@ fn settings_roundtrip_and_defaults() {
     let dir = tmp("settings");
     let p = dir.join("settings.json");
     let d = Settings::load(&p);
-    assert_eq!((d.max_conns, d.parallel, d.close_to_tray, d.autostart, d.language.as_str()), (32, 3, true, false, "en"));
+    assert_eq!(
+        (d.max_conns, d.parallel, d.close_to_tray, d.autostart, d.language.as_str()),
+        (32, 3, true, false, "en")
+    );
     let mut s = d.clone();
     s.language = "bn".into();
     s.networks_off = vec!["eth/aa".into()];
@@ -266,21 +269,35 @@ async fn concurrent_adds_get_distinct_paths() {
     let dir = tmp("concurrent");
     let m = std::sync::Arc::new(open(&dir, settings(&dir, 1, 1)).await);
     let url = format!("http://{addr}/file");
-    let tasks: Vec<_> = (0..6).map(|_| {
-        let (m, url) = (m.clone(), url.clone());
-        tokio::spawn(async move { m.add(&url).await.unwrap() })
-    }).collect();
+    let tasks: Vec<_> = (0..6)
+        .map(|_| {
+            let (m, url) = (m.clone(), url.clone());
+            tokio::spawn(async move { m.add(&url).await.unwrap() })
+        })
+        .collect();
     for t in tasks {
         t.await.unwrap();
     }
-    let paths: std::collections::HashSet<_> = m.list().into_iter().map(|i| i.path.to_string_lossy().to_lowercase()).collect();
+    let paths: std::collections::HashSet<_> =
+        m.list().into_iter().map(|i| i.path.to_string_lossy().to_lowercase()).collect();
     assert_eq!(paths.len(), 6, "{paths:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn case_insensitive_name_reserved() {
-    let a = spawn(Config { size: MIB, per_conn_bps: Some(MIB / 4), content_disposition: Some("attachment; filename=\"File.zip\"".into()), ..Config::default() }).await;
-    let b = spawn(Config { size: MIB, content_disposition: Some("attachment; filename=\"file.zip\"".into()), ..Config::default() }).await;
+    let a = spawn(Config {
+        size: MIB,
+        per_conn_bps: Some(MIB / 4),
+        content_disposition: Some("attachment; filename=\"File.zip\"".into()),
+        ..Config::default()
+    })
+    .await;
+    let b = spawn(Config {
+        size: MIB,
+        content_disposition: Some("attachment; filename=\"file.zip\"".into()),
+        ..Config::default()
+    })
+    .await;
     let dir = tmp("caseins");
     let m = open(&dir, settings(&dir, 1, 1)).await;
     let ia = m.add(&format!("http://{a}/file")).await.unwrap();
@@ -374,7 +391,13 @@ async fn name_hint_used_when_no_content_disposition() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_without_cookies_says_login_needed() {
-    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), require_cookie: Some("sid=1".into()), ..Config::default() }).await;
+    let addr = spawn(Config {
+        size: 8 * MIB,
+        per_conn_bps: Some(MIB),
+        require_cookie: Some("sid=1".into()),
+        ..Config::default()
+    })
+    .await;
     let dir = tmp("loginneeded");
     let m = open(&dir, settings(&dir, 3, 2)).await;
     let id = m.add_with(req(format!("http://{addr}/file"), &[("Cookie", "sid=1")], None)).await.unwrap();

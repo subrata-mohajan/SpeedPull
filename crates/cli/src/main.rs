@@ -54,7 +54,8 @@ async fn main() -> ExitCode {
     let Cmd::Get { url, output, max_conns } = Cli::parse().cmd;
     // Never replace an existing file: an explicit -o name also gets "name (1).ext" if taken.
     let wanted = output.unwrap_or_else(|| PathBuf::from(file_name(None, &url, &url)));
-    let dir = wanted.parent().filter(|d| !d.as_os_str().is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let dir =
+        wanted.parent().filter(|d| !d.as_os_str().is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let name = wanted.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download.bin".into());
     // Only a finished file blocks the name: an existing `.part` means "run again to resume".
     let path = if dir.join(&name).exists() { free_path(&dir, &name) } else { dir.join(&name) };
@@ -76,7 +77,12 @@ async fn main() -> ExitCode {
     });
 
     println!("Downloading {url}\n  to {}  (start {DEFAULT_START} conn, max {max_conns})", path.display());
-    let opts = Options { url, path, max_conns, store: Some(state_db()), cancel,
+    let opts = Options {
+        url,
+        path,
+        max_conns,
+        store: Some(state_db()),
+        cancel,
         tick: Duration::from_secs(1),
         stall: Duration::from_secs(30),
         retry_base: Duration::from_millis(500),

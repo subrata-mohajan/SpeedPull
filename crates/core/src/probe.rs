@@ -16,7 +16,11 @@ pub struct ProbeInfo {
 }
 
 /// Sends `GET` with `Range: bytes=0-0` and reads only the headers.
-pub async fn probe(client: &reqwest::Client, url: &str, headers: &reqwest::header::HeaderMap) -> Result<ProbeInfo, Error> {
+pub async fn probe(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<ProbeInfo, Error> {
     let r = client.get(url).headers(headers.clone()).header(RANGE, "bytes=0-0").send().await?;
     let status = r.status();
     if !status.is_success() {
@@ -64,8 +68,10 @@ pub async fn suggest_name(url: &str) -> String {
 pub(crate) fn header_map(pairs: &[(String, String)]) -> Result<reqwest::header::HeaderMap, Error> {
     let mut m = reqwest::header::HeaderMap::new();
     for (k, v) in pairs {
-        let name = reqwest::header::HeaderName::from_bytes(k.as_bytes()).map_err(|_| Error::Net(format!("bad header name {k}")))?;
-        let value = reqwest::header::HeaderValue::from_bytes(v.as_bytes()).map_err(|_| Error::Net(format!("bad header value for {k}")))?;
+        let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
+            .map_err(|_| Error::Net(format!("bad header name {k}")))?;
+        let value = reqwest::header::HeaderValue::from_bytes(v.as_bytes())
+            .map_err(|_| Error::Net(format!("bad header value for {k}")))?;
         m.insert(name, value);
     }
     Ok(m)
@@ -73,7 +79,11 @@ pub(crate) fn header_map(pairs: &[(String, String)]) -> Result<reqwest::header::
 
 /// Checks that the link really gives the file (with the browser's headers) and picks its name:
 /// Content-Disposition, then the browser's suggested name, then the final URL, then the URL.
-pub async fn check_link(url: &str, headers: &[(String, String)], name_hint: Option<&str>) -> Result<(String, ProbeInfo), Error> {
+pub async fn check_link(
+    url: &str,
+    headers: &[(String, String)],
+    name_hint: Option<&str>,
+) -> Result<(String, ProbeInfo), Error> {
     let map = header_map(headers)?;
     let client = reqwest::Client::builder()
         .user_agent(concat!("SpeedPull/", env!("CARGO_PKG_VERSION")))

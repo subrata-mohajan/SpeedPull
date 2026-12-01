@@ -25,9 +25,10 @@ pub struct Network {
 
 fn kind_from(t: InterfaceType) -> NetKind {
     match t {
-        InterfaceType::Ethernet | InterfaceType::GigabitEthernet | InterfaceType::FastEthernetT | InterfaceType::FastEthernetFx => {
-            NetKind::Ethernet
-        }
+        InterfaceType::Ethernet
+        | InterfaceType::GigabitEthernet
+        | InterfaceType::FastEthernetT
+        | InterfaceType::FastEthernetFx => NetKind::Ethernet,
         InterfaceType::Wireless80211 => NetKind::WiFi,
         InterfaceType::Wwanpp | InterfaceType::Wwanpp2 => NetKind::Cellular,
         _ => NetKind::Other,
@@ -37,8 +38,20 @@ fn kind_from(t: InterfaceType) -> NetKind {
 /// VPN, tunnel and virtual-machine adapters: never used as an extra network (it would bypass a VPN).
 fn is_virtual(t: InterfaceType, name: &str) -> bool {
     const MARKS: [&str; 14] = [
-        "virtual", "vpn", "tap-", "wireguard", "vethernet", "vmware", "virtualbox", "hyper-v", "loopback", "tailscale",
-        "zerotier", "npcap", "wintun", "tunnel",
+        "virtual",
+        "vpn",
+        "tap-",
+        "wireguard",
+        "vethernet",
+        "vmware",
+        "virtualbox",
+        "hyper-v",
+        "loopback",
+        "tailscale",
+        "zerotier",
+        "npcap",
+        "wintun",
+        "tunnel",
     ];
     let n = name.to_ascii_lowercase();
     matches!(t, InterfaceType::Tunnel | InterfaceType::Ppp) || MARKS.iter().any(|m| n.contains(m))
@@ -55,13 +68,19 @@ pub fn list_networks() -> Vec<Network> {
         .into_iter()
         .filter(|i| i.is_up() && !i.is_loopback())
         .filter(|i| {
-            let label = format!("{} {}", i.friendly_name.as_deref().unwrap_or(""), i.description.as_deref().unwrap_or(""));
+            let label =
+                format!("{} {}", i.friendly_name.as_deref().unwrap_or(""), i.description.as_deref().unwrap_or(""));
             !is_virtual(i.if_type, &label)
         })
         .filter_map(|i| {
             let gw = i.gateway.as_ref()?;
             let v4 = i.ipv4.iter().map(|n| IpAddr::V4(n.addr())).find(|ip| !ip.is_loopback());
-            let v6 = i.ipv6.iter().map(|n| n.addr()).find(|ip| ip.segments()[0] & 0xffc0 != 0xfe80 && !ip.is_loopback()).map(IpAddr::V6);
+            let v6 = i
+                .ipv6
+                .iter()
+                .map(|n| n.addr())
+                .find(|ip| ip.segments()[0] & 0xffc0 != 0xfe80 && !ip.is_loopback())
+                .map(IpAddr::V6);
             let local_ip = v4.or(v6)?;
             let adapter = norm_guid(&i.name);
             Some(Network {

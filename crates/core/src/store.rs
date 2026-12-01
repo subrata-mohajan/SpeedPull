@@ -80,7 +80,11 @@ impl Store {
         let mut q = db.prepare("SELECT start, end_, pos FROM segments WHERE url = ?1 AND path = ?2 ORDER BY idx")?;
         let segs = q
             .query_map(params![url, key], |r| {
-                Ok(Segment { start: r.get::<_, i64>(0)? as u64, end: r.get::<_, i64>(1)? as u64, pos: r.get::<_, i64>(2)? as u64 })
+                Ok(Segment {
+                    start: r.get::<_, i64>(0)? as u64,
+                    end: r.get::<_, i64>(1)? as u64,
+                    pos: r.get::<_, i64>(2)? as u64,
+                })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some((job, segs)))
