@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SpeedPull</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <span class="brand">SPEEDPULL</span>
+      <span id="status" class="status"><i></i><span>checking…</span></span>
+    </header>
+
+    <label class="row">
+      <span>Catch big downloads</span>
+      <input id="enabled" type="checkbox" />
+    </label>
+
+    <label class="row">
+      <span>Only files bigger than</span>
+      <span><input id="minMb" type="number" min="0" max="10000" step="1" /> MB</span>
+    </label>
+
+    <label class="col">
+      <span>Never catch these sites (one per line)</span>
+      <textarea id="exclude" rows="4" spellcheck="false" placeholder="example.com"></textarea>
+    </label>
+
+    <p class="hint">Right-click any link → <b>Download with SpeedPull</b> works everywhere, even on excluded sites.</p>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -289,3 +289,101 @@ async fn case_insensitive_name_reserved() {
     assert_ne!(pa.to_string_lossy().to_lowercase(), pb.to_string_lossy().to_lowercase());
     assert_eq!(pb.file_name().unwrap(), "file (1).zip");
 }
+
+fn req(url: String, headers: &[(&str, &str)], hint: Option<&str>) -> speedpull_manager::AddRequest {
+    speedpull_manager::AddRequest {
+        url,
+        headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        name_hint: hint.map(str::to_owned),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_with_uses_cookies() {
+    let addr = spawn(Config { size: 2 * MIB, require_cookie: Some("sid=1".into()), ..Config::default() }).await;
+    let dir = tmp("addcookie");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let id = m.add_with(req(format!("http://{addr}/file"), &[("Cookie", "sid=1")], None)).await.unwrap();
+    wait_for(&m, id, Status::Done, 20).await;
+    assert_file_ok(&item(&m, id).path, 2 * MIB);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_with_refuses_unreachable_link() {
+    let addr = spawn(Config { size: MIB, ..Config::default() }).await;
+    let dir = tmp("addunreach");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let e = m.add_with(req(format!("http://{addr}/missing"), &[], None)).await.unwrap_err();
+    assert_eq!(e, speedpull_core::Error::Http(404));
+    assert!(m.list().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_link_twice_within_30s_added_once() {
+    let addr = spawn(Config { size: MIB, per_conn_bps: Some(MIB / 4), ..Config::default() }).await;
+    let dir = tmp("dedupe");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let url = format!("http://{addr}/file");
+    let a = m.add_with(req(url.clone(), &[("Referer", "https://x/page")], None)).await.unwrap();
+    let b = m.add_with(req(url, &[("Referer", "https://x/page")], None)).await.unwrap();
+    assert_eq!(a, b);
+    assert_eq!(m.list().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_link_after_remove_or_cancel_is_added_again() {
+    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), ..Config::default() }).await;
+    let dir = tmp("dedupe-dead");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let url = format!("http://{addr}/file");
+    let h = [("Referer", "https://x/page")];
+    let a = m.add_with(req(url.clone(), &h, None)).await.unwrap();
+    m.remove(a).await;
+    let b = m.add_with(req(url.clone(), &h, None)).await.unwrap();
+    assert_ne!(a, b, "a removed item must not swallow the new add");
+    m.cancel(b).await;
+    wait_for(&m, b, Status::Failed("cancelled".into()), 10).await;
+    let c = m.add_with(req(url, &h, None)).await.unwrap();
+    assert_ne!(b, c, "a cancelled item must not swallow the new add");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_file_gets_mark_of_the_web() {
+    let addr = spawn(Config { size: MIB, ..Config::default() }).await;
+    let dir = tmp("motw");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let url = format!("http://user:pw@{addr}/file");
+    let id = m.add_with(req(url, &[("Referer", "https://x/page")], Some("setup.exe"))).await.unwrap();
+    wait_for(&m, id, Status::Done, 20).await;
+    let mut ads = item(&m, id).path.into_os_string();
+    ads.push(":Zone.Identifier");
+    let zone = std::fs::read_to_string(&ads).expect("Zone.Identifier stream");
+    assert!(zone.starts_with("[ZoneTransfer]\r\nZoneId=3\r\n"), "{zone}");
+    assert!(zone.contains("ReferrerUrl=https://x/page\r\n"), "{zone}");
+    assert!(zone.contains(&format!("HostUrl=http://{addr}/file\r\n")), "user:pw must not be kept: {zone}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn name_hint_used_when_no_content_disposition() {
+    let addr = spawn(Config { size: MIB, ..Config::default() }).await;
+    let dir = tmp("hint");
+    let m = open(&dir, settings(&dir, 3, 4)).await;
+    let id = m.add_with(req(format!("http://{addr}/file"), &[], Some("movie.mkv"))).await.unwrap();
+    assert_eq!(item(&m, id).path.file_name().unwrap(), "movie.mkv");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_without_cookies_says_login_needed() {
+    let addr = spawn(Config { size: 8 * MIB, per_conn_bps: Some(MIB), require_cookie: Some("sid=1".into()), ..Config::default() }).await;
+    let dir = tmp("loginneeded");
+    let m = open(&dir, settings(&dir, 3, 2)).await;
+    let id = m.add_with(req(format!("http://{addr}/file"), &[("Cookie", "sid=1")], None)).await.unwrap();
+    wait_for(&m, id, Status::Running, 5).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    m.pause(id).await;
+    wait_for(&m, id, Status::Paused, 5).await;
+    m.shutdown().await;
+    let m = open(&dir, settings(&dir, 3, 2)).await; // cookies were only in memory
+    m.resume(id).await;
+    wait_for(&m, id, Status::Failed("Login needed — download again from the browser".into()), 10).await;
+}

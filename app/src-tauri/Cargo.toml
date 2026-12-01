@@ -27,5 +27,8 @@ speedpull-core = { path = "../../crates/core" }
 speedpull-manager = { path = "../../crates/manager" }
 tokio = { workspace = true }
 tauri-plugin-autostart = "2.7.0"
+winreg = "0.56.0"
+tauri-plugin-single-instance = "2.5.5"
+speedpull-host = { version = "0.1.0", path = "../../crates/host" }
 
 

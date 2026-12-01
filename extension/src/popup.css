@@ -1,0 +1,21 @@
+/* Small version of the app's look: black, white, one red dot. Text contrast >= 4.5:1. */
+:root { color-scheme: dark; }
+body {
+  width: 300px; margin: 0; padding: 14px 16px 12px; background: #0a0a0a; color: #f2f2f2;
+  font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+}
+header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.brand { font: 700 15px "Consolas", ui-monospace, monospace; letter-spacing: 0.08em; }
+.status { display: flex; align-items: center; gap: 6px; font: 12px ui-monospace, monospace; color: #a3a3a3; }
+.status i { width: 8px; height: 8px; border-radius: 50%; background: #d71921; }
+.status.ok i { background: #f2f2f2; }
+.row { display: flex; justify-content: space-between; align-items: center; padding: 9px 0; border-top: 1px dashed rgba(242, 242, 242, 0.18); }
+.col { display: flex; flex-direction: column; gap: 6px; padding: 9px 0; border-top: 1px dashed rgba(242, 242, 242, 0.18); }
+input[type="number"] { width: 64px; }
+input[type="number"], textarea {
+  background: #121212; color: #f2f2f2; border: 1px solid rgba(242, 242, 242, 0.22); border-radius: 8px; padding: 5px 7px; font: inherit;
+}
+textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
+input:focus-visible, textarea:focus-visible { outline: 2px solid #f2f2f2; outline-offset: 1px; }
+.hint { margin: 8px 0 0; color: #a3a3a3; font-size: 12px; }
+.hint b { color: #f2f2f2; font-weight: 600; }

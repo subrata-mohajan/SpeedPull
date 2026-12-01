@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use reqwest::header::{CONTENT_RANGE, IF_RANGE, RANGE};
+use reqwest::header::{HeaderMap, CONTENT_RANGE, IF_RANGE, RANGE};
 use reqwest::StatusCode;
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::doctor::{diagnose, DoctorInput, Verdict};
-use crate::probe::probe;
+use crate::probe::{header_map, probe};
 use crate::segments::{Segment, Segments, MIN_SPLIT};
 use crate::store::{Job, Store};
 use crate::tuner::Tuner;
@@ -59,7 +59,11 @@ pub struct Options {
     pub retry_base: Duration,
     /// Networks to use; empty = one default route.
     pub sources: Vec<Source>,
+    /// Sent on every request, e.g. the browser's Cookie, Referer and User-Agent.
+    /// reqwest drops Cookie/Authorization when a redirect goes to another host.
+    pub headers: Vec<(String, String)>,
 }
+
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetProgress {
@@ -121,13 +125,14 @@ pub async fn download(opts: Options, progress: mpsc::Sender<Progress>) -> Result
         .map(|s| Ok(Net { id: s.id.clone(), client: make_client(s.local_ip)? }))
         .collect::<Result<Vec<_>, Error>>()?;
 
+    let mut extra = header_map(&opts.headers)?;
     // Probe over the first network that answers.
     let mut probed = Err(Error::Net("no network".into()));
     let mut first = 0;
     for (i, n) in nets.iter().enumerate() {
         // Bounded and cancellable: a server that accepts TCP but never answers must not hang pause/quit.
         probed = tokio::select! {
-            r = timeout(opts.stall, probe(&n.client, &opts.url)) => r.unwrap_or_else(|_| Err(Error::Net("no response".into()))),
+            r = timeout(opts.stall, probe(&n.client, &opts.url, &extra)) => r.unwrap_or_else(|_| Err(Error::Net("no response".into()))),
             _ = opts.cancel.cancelled() => return Err(Error::Cancelled),
         };
         if !matches!(probed, Err(Error::Net(_))) {
@@ -136,16 +141,22 @@ pub async fn download(opts: Options, progress: mpsc::Sender<Progress>) -> Result
         }
     }
     let info = probed?;
+    // The data requests go straight to the final URL. If a redirect moved us to another site, the
+    // login cookies were meant for the first one: never send them there.
+    if host_key(&info.final_url) != host_key(&opts.url) {
+        extra.remove(reqwest::header::COOKIE);
+        extra.remove(reqwest::header::AUTHORIZATION);
+    }
     if let (Some(size), true) = (info.size, info.ranges) {
         if size > 0 {
             let validator = info.etag.or(info.last_modified);
-            match segmented(&opts, &nets, &info.final_url, size, validator, &progress).await? {
+            match segmented(&opts, &nets, &info.final_url, size, validator, &extra, &progress).await? {
                 Seg::Finished(r) => return Ok(r),
                 Seg::Fallback => {} // server stopped honouring ranges, or the file changed: start over in one stream
             }
         }
     }
-    single_stream(&opts, &nets[first], &info.final_url, &progress).await
+    single_stream(&opts, &nets[first], &info.final_url, &extra, &progress).await
 }
 
 /// `<path>.part`
@@ -181,9 +192,9 @@ fn backoff(base: Duration, attempt: u32) -> Duration {
 }
 
 /// One plain GET to the end; used when the server can't do ranges or the size is unknown. No resume.
-async fn single_stream(opts: &Options, net: &Net, url: &str, progress: &mpsc::Sender<Progress>) -> Result<Report, Error> {
+async fn single_stream(opts: &Options, net: &Net, url: &str, extra: &HeaderMap, progress: &mpsc::Sender<Progress>) -> Result<Report, Error> {
     let began = Instant::now();
-    let r = timeout(opts.stall, net.client.get(url).send()).await.map_err(|_| Error::Net("no response".into()))??;
+    let r = timeout(opts.stall, net.client.get(url).headers(extra.clone()).send()).await.map_err(|_| Error::Net("no response".into()))??;
     if !r.status().is_success() {
         return Err(Error::Http(r.status().as_u16()));
     }
@@ -287,6 +298,7 @@ async fn segmented(
     url: &str,
     size: u64,
     validator: Option<String>,
+    extra: &HeaderMap,
     progress: &mpsc::Sender<Progress>,
 ) -> Result<Seg, Error> {
     let began = Instant::now();
@@ -373,6 +385,7 @@ async fn segmented(
                 validator: validator.clone(),
                 stall: opts.stall,
                 counter: states[src].bytes.clone(),
+                headers: extra.clone(),
             };
             workers.spawn(worker(f, idx, src, segs.clone(), wtx.clone(), etx.clone()));
         }
@@ -536,6 +549,7 @@ struct Fetch {
     stall: Duration,
     /// Bytes received over this connection's network.
     counter: Arc<AtomicU64>,
+    headers: HeaderMap,
 }
 
 enum Fail {
@@ -595,7 +609,7 @@ async fn fetch(
     if seg.remaining() == 0 {
         return Ok(());
     }
-    let mut req = f.client.get(&f.url).header(RANGE, format!("bytes={}-{}", seg.pos, seg.end - 1));
+    let mut req = f.client.get(&f.url).headers(f.headers.clone()).header(RANGE, format!("bytes={}-{}", seg.pos, seg.end - 1));
     if let Some(v) = &f.validator {
         req = req.header(IF_RANGE, v); // a changed file answers 200 instead of mixing versions
     }
